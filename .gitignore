@@ -1,0 +1,10 @@
+# Neutralinojs generated runtimes & build outputs
+bin/
+dist/
+resources.neu
+resources/js/neutralino.js
+
+# Local encrypted vault test files
+*.enc
+*.enc.bak
+*.enc.tmp
