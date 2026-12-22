@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en" data-palette="dark" data-font="sans" data-size="default" data-leading="normal" data-width="standard" data-align="left">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Aeditimus</title>
+  <link rel="icon" type="image/svg+xml" href="/icons/appIcon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Auth / Lock Gate -->
+  <section id="gate-screen" class="gate-screen" aria-labelledby="gate-title">
+    <div class="gate-card">
+      <header class="gate-header">
+        <div class="gate-brand-row">
+          <img class="brand-logo brand-logo-gate" src="/icons/appIcon.svg" alt="" width="32" height="32" aria-hidden="true">
+          <p class="gate-brand">AEDITIMUS</p>
+        </div>
+        <h1 id="gate-title">Unlock Vault</h1>
+        <p id="gate-subtitle" class="muted">Offline AES-256-GCM personal vault.</p>
+      </header>
+
+      <div id="gate-alert" class="alert hidden" role="alert"></div>
+
+      <form id="gate-form" class="stack-md" autocomplete="off">
+        <div class="field">
+          <label for="gate-passphrase">Master Passphrase</label>
+          <div class="password-wrap">
+            <input id="gate-passphrase" type="password" autocomplete="off" spellcheck="false" required>
+            <button type="button" class="btn btn-sm password-toggle" data-toggle-password="gate-passphrase" data-field-label="Master Passphrase" aria-controls="gate-passphrase" aria-pressed="false" aria-label="Show Master Passphrase">Show</button>
+          </div>
+        </div>
+
+        <div id="gate-confirm-wrap" class="field hidden">
+          <label for="gate-confirm">Confirm Passphrase</label>
+          <div class="password-wrap">
+            <input id="gate-confirm" type="password" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn btn-sm password-toggle" data-toggle-password="gate-confirm" data-field-label="Confirm Passphrase" aria-controls="gate-confirm" aria-pressed="false" aria-label="Show Confirm Passphrase">Show</button>
+          </div>
+        </div>
+
+        <label id="gate-session-wrap" class="checkbox-row">
+          <input id="gate-session-remember" type="checkbox" checked>
+          <span>Stay unlocked for this Windows logon session</span>
+        </label>
+
+        <button id="gate-submit" type="submit" class="btn btn-primary btn-full">Unlock</button>
+      </form>
+
+      <div class="gate-divider" aria-hidden="true"><span>OR</span></div>
+
+      <div class="gate-recovery stack-sm">
+        <button id="btn-gate-recover-bak" type="button" class="btn btn-full hidden">Recover from Snapshot (aeditimus.enc.bak)</button>
+        <button id="btn-gate-import-enc" type="button" class="btn btn-full">Restore from .enc Backup</button>
+        <button id="btn-gate-import-code" type="button" class="btn btn-full">Restore from Recovery Code</button>
+        <button id="btn-gate-clear-data" type="button" class="btn btn-full btn-danger hidden">Clear Data</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Vault Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar" aria-label="Vault navigation">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-identity">
+            <img class="brand-logo brand-logo-sidebar" src="/icons/appIcon.svg" alt="" width="22" height="22" aria-hidden="true">
+            <h1 class="brand-name">Aeditimus</h1>
+          </div>
+          <span id="save-status" class="status-pill" data-save-state="saved" aria-live="polite">Saved</span>
+        </div>
+
+        <div class="field-compact">
+          <label for="global-search">Search Vault</label>
+          <input id="global-search" type="search" autocomplete="off" spellcheck="false">
+        </div>
+
+        <div id="type-filters" class="filter-tabs" role="group" aria-label="Filter by entry type">
+          <button type="button" class="tab-btn is-active" aria-pressed="true" data-filter="all">All</button>
+          <button type="button" class="tab-btn" aria-pressed="false" data-filter="watchlist">Watchlist</button>
+          <button type="button" class="tab-btn" aria-pressed="false" data-filter="checklist">Checklist</button>
+          <button type="button" class="tab-btn" aria-pressed="false" data-filter="note">Note</button>
+          <button type="button" class="tab-btn" aria-pressed="false" data-filter="letter">Letter</button>
+        </div>
+
+        <div id="create-bar" class="create-grid" aria-label="Create new entry">
+          <button type="button" class="btn btn-sm" data-create="watchlist">+ Watchlist</button>
+          <button type="button" class="btn btn-sm" data-create="checklist">+ Checklist</button>
+          <button type="button" class="btn btn-sm" data-create="note">+ Note</button>
+          <button type="button" class="btn btn-sm" data-create="letter">+ Letter</button>
+        </div>
+      </div>
+
+      <nav class="entry-list-wrap" aria-label="Vault entries">
+        <ul id="entry-list" class="entry-list"></ul>
+      </nav>
+
+      <footer class="sidebar-footer">
+        <button id="btn-open-formatting" type="button" class="btn btn-sm">Formatting</button>
+        <button id="btn-open-backup" type="button" class="btn btn-sm">Backup &amp; Export</button>
+        <button id="btn-open-security" type="button" class="btn btn-sm">Passphrase</button>
+        <button id="btn-lock-vault" type="button" class="btn btn-sm btn-primary">Lock</button>
+      </footer>
+    </aside>
+
+    <main id="workspace" class="workspace">
+      <!-- Blank / No Selection State -->
+      <section id="empty-state" class="empty-state">
+        <div class="empty-inner">
+          <h2>Vault is Ready</h2>
+          <p class="muted">Select an entry on the left or create a new one.</p>
+          <div class="empty-actions">
+            <button type="button" class="btn" data-create="watchlist">New Watchlist</button>
+            <button type="button" class="btn" data-create="checklist">New Checklist</button>
+            <button type="button" class="btn" data-create="note">New Note</button>
+            <button type="button" class="btn" data-create="letter">New Letter</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active Entry Workspace -->
+      <section id="entry-editor" class="entry-editor hidden" aria-label="Entry editor">
+        <header class="editor-header">
+          <div class="editor-title-wrap">
+            <span id="entry-type-badge" class="type-badge" data-entry-type="note">Note</span>
+            <div class="field-compact grow">
+              <label for="entry-title-input">Title</label>
+              <input id="entry-title-input" class="title-input" type="text" autocomplete="off">
+            </div>
+          </div>
+          <div class="editor-actions">
+            <button id="btn-toggle-pin" type="button" class="btn btn-sm" aria-pressed="false">Pin</button>
+            <button id="btn-print-entry" type="button" class="btn btn-sm">Print / PDF</button>
+            <button id="btn-delete-entry" type="button" class="btn btn-sm btn-danger">Delete</button>
+          </div>
+        </header>
+
+        <div class="editor-scroll">
+          <div class="editor-content">
+            <!-- 1. Watchlist / Table -->
+            <section id="view-watchlist" class="entry-view hidden" aria-label="Watchlist table">
+              <div class="toolbar-row">
+                <div id="wl-filter-bar" class="segmented" role="group" aria-label="Filter watchlist status">
+                  <button type="button" class="seg-btn is-active" aria-pressed="true" data-wl-filter="all">All</button>
+                  <button type="button" class="seg-btn" aria-pressed="false" data-wl-filter="pending">Pending</button>
+                  <button type="button" class="seg-btn" aria-pressed="false" data-wl-filter="watched">Watched</button>
+                </div>
+                <span id="wl-stats" class="muted meta-text tabular-nums">0 items</span>
+                <button id="btn-wl-bulk-toggle" type="button" class="btn btn-sm">Bulk Paste Import</button>
+              </div>
+
+              <form id="wl-add-form" class="inline-form" autocomplete="off">
+                <div class="field-compact grow">
+                  <label for="wl-new-title">Title</label>
+                  <input id="wl-new-title" type="text" autocomplete="off" required>
+                </div>
+                <div class="field-compact field-year">
+                  <label for="wl-new-year">Year</label>
+                  <input id="wl-new-year" class="tabular-nums" type="text" inputmode="numeric" maxlength="4" autocomplete="off">
+                </div>
+                <div class="field-compact field-status">
+                  <label for="wl-new-status">Status</label>
+                  <select id="wl-new-status">
+                    <option value="pending">Pending</option>
+                    <option value="watched">Watched</option>
+                  </select>
+                </div>
+                <button type="submit" class="btn btn-primary">Add</button>
+              </form>
+
+              <div id="wl-bulk-panel" class="bulk-panel hidden">
+                <label for="wl-bulk-input">Paste one entry per line (<code>Title (Year)</code>, <code>Title - Year</code>, or <code>Title</code>)</label>
+                <textarea id="wl-bulk-input" rows="5" autocomplete="off" spellcheck="false"></textarea>
+                <div class="row-end">
+                  <button id="btn-wl-bulk-cancel" type="button" class="btn btn-sm">Cancel</button>
+                  <button id="btn-wl-bulk-import" type="button" class="btn btn-sm btn-primary">Import Lines</button>
+                </div>
+              </div>
+
+              <div class="table-wrap">
+                <table id="wl-table" class="wl-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" class="col-title">Title</th>
+                      <th scope="col" class="col-year">Year</th>
+                      <th scope="col" class="col-status">Status</th>
+                      <th scope="col" class="col-remove"><span class="sr-only">Remove</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="wl-tbody"></tbody>
+                </table>
+                <p id="wl-empty-hint" class="muted empty-hint hidden">No titles yet. Add one above or use Bulk Paste Import.</p>
+              </div>
+            </section>
+
+            <!-- 2. Checklist -->
+            <section id="view-checklist" class="entry-view hidden" aria-label="Checklist">
+              <form id="cl-add-form" class="inline-form" autocomplete="off">
+                <div class="field-compact grow">
+                  <label for="cl-new-text">New Item</label>
+                  <input id="cl-new-text" type="text" autocomplete="off" required>
+                </div>
+                <button type="submit" class="btn btn-primary">Add</button>
+              </form>
+
+              <div class="toolbar-row">
+                <span id="cl-stats" class="muted meta-text tabular-nums">0 remaining</span>
+                <button id="btn-cl-clear-done" type="button" class="btn btn-sm">Clear Done</button>
+              </div>
+
+              <ul id="cl-list" class="cl-list"></ul>
+              <p id="cl-empty-hint" class="muted empty-hint hidden">No items yet.</p>
+            </section>
+
+            <!-- 3. Note -->
+            <section id="view-note" class="entry-view hidden" aria-label="Note editor">
+              <div class="field-compact">
+                <label for="note-body">Note</label>
+                <textarea id="note-body" class="prose-area note-area" autocomplete="off"></textarea>
+              </div>
+              <div class="meta-footer">
+                <span id="note-stats" class="muted meta-text tabular-nums">0 words</span>
+              </div>
+            </section>
+
+            <!-- 4. Letter / Document -->
+            <section id="view-letter" class="entry-view hidden" aria-label="Letter editor">
+              <div class="letter-grid">
+                <div class="field">
+                  <label for="letter-date">Date</label>
+                  <input id="letter-date" type="text" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label for="letter-recipient">Recipient</label>
+                  <input id="letter-recipient" type="text" autocomplete="off">
+                </div>
+                <div class="field field-full">
+                  <label for="letter-subject">Subject</label>
+                  <input id="letter-subject" type="text" autocomplete="off">
+                </div>
+                <div class="field field-full">
+                  <label for="letter-body">Body</label>
+                  <textarea id="letter-body" class="prose-area letter-area" rows="12" autocomplete="off"></textarea>
+                </div>
+                <div class="field field-full">
+                  <label for="letter-signoff">Sign-off</label>
+                  <textarea id="letter-signoff" rows="3" autocomplete="off"></textarea>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Print-only Container -->
+  <article id="print-sheet" class="print-sheet" aria-hidden="true"></article>
+
+  <!-- Modal: Formatting -->
+  <dialog id="modal-formatting" class="modal" aria-labelledby="modal-fmt-title">
+    <div class="modal-card">
+      <header class="modal-header">
+        <h2 id="modal-fmt-title">Formatting</h2>
+        <button type="button" class="btn btn-sm modal-close" data-close-modal="modal-formatting" aria-label="Close Formatting">Close</button>
+      </header>
+      <div class="modal-body stack-md">
+        <div class="field">
+          <label for="fmt-palette">Palette</label>
+          <select id="fmt-palette">
+            <option value="dark">Dark (#000000 / #FFFFFF)</option>
+            <option value="light">Light (#FFFFFF / #000000)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="fmt-font">Font Family</label>
+          <select id="fmt-font">
+            <option value="sans">System Sans</option>
+            <option value="serif">Classic Serif</option>
+            <option value="mono">Monospace</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="fmt-size">Font Size</label>
+          <select id="fmt-size">
+            <option value="small">Small (14px)</option>
+            <option value="default">Default (16px)</option>
+            <option value="large">Large (18px)</option>
+            <option value="xlarge">Extra Large (20px)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="fmt-leading">Line Height</label>
+          <select id="fmt-leading">
+            <option value="compact">Compact (1.4)</option>
+            <option value="normal">Normal (1.65)</option>
+            <option value="relaxed">Relaxed (1.9)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="fmt-width">Content Width</label>
+          <select id="fmt-width">
+            <option value="narrow">Narrow (640px)</option>
+            <option value="standard">Standard (820px)</option>
+            <option value="wide">Wide (1060px)</option>
+            <option value="full">Full Width</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="fmt-align">Text Alignment</label>
+          <select id="fmt-align">
+            <option value="left">Left</option>
+            <option value="justify">Justify</option>
+          </select>
+        </div>
+        <div class="row-end">
+          <button id="btn-fmt-reset" type="button" class="btn btn-sm">Reset Defaults</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Backup & Export -->
+  <dialog id="modal-backup" class="modal" aria-labelledby="modal-backup-title">
+    <div class="modal-card">
+      <header class="modal-header">
+        <h2 id="modal-backup-title">Backup &amp; Export</h2>
+        <button type="button" class="btn btn-sm modal-close" data-close-modal="modal-backup" aria-label="Close Backup and Export">Close</button>
+      </header>
+      <div class="modal-body stack-lg">
+        <section class="stack-sm">
+          <h3>Encrypted Windows Recovery (Lossless)</h3>
+          <p class="muted meta-text">AES-256-GCM encrypted with your current passphrase. Store off-device to survive a Windows reset.</p>
+          <div class="btn-grid-2">
+            <button id="btn-copy-recovery-code" type="button" class="btn">Copy Recovery Code</button>
+            <button id="btn-open-restore-code" type="button" class="btn">Restore Recovery Code</button>
+            <button id="btn-export-enc" type="button" class="btn">Export .enc File</button>
+            <button id="btn-import-enc" type="button" class="btn">Import .enc File</button>
+          </div>
+        </section>
+
+        <section class="stack-sm">
+          <h3>Android / iPhone Read-Only Copies</h3>
+          <p class="muted meta-text">Unencrypted snapshots for reading on phones or printing. Handle exported files carefully.</p>
+          <div class="btn-grid-2">
+            <button id="btn-export-html" type="button" class="btn">Export Offline .html</button>
+            <button id="btn-export-pdf" type="button" class="btn">Print / Save PDF</button>
+            <button id="btn-export-md" type="button" class="btn">Export Markdown .md</button>
+            <button id="btn-export-txt" type="button" class="btn">Export Plain Text .txt</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Security / Passphrase Rotation -->
+  <dialog id="modal-security" class="modal" aria-labelledby="modal-sec-title">
+    <div class="modal-card">
+      <header class="modal-header">
+        <h2 id="modal-sec-title">Passphrase &amp; Session</h2>
+        <button type="button" class="btn btn-sm modal-close" data-close-modal="modal-security" aria-label="Close Passphrase Settings">Close</button>
+      </header>
+      <div class="modal-body stack-md">
+        <div id="sec-alert" class="alert hidden" role="alert"></div>
+        <form id="sec-form" class="stack-md" autocomplete="off">
+          <div class="field">
+            <label for="sec-current">Current Passphrase</label>
+            <div class="password-wrap">
+              <input id="sec-current" type="password" autocomplete="off" spellcheck="false" required>
+              <button type="button" class="btn btn-sm password-toggle" data-toggle-password="sec-current" data-field-label="Current Passphrase" aria-controls="sec-current" aria-pressed="false" aria-label="Show Current Passphrase">Show</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="sec-new">New Passphrase</label>
+            <div class="password-wrap">
+              <input id="sec-new" type="password" autocomplete="off" spellcheck="false" required>
+              <button type="button" class="btn btn-sm password-toggle" data-toggle-password="sec-new" data-field-label="New Passphrase" aria-controls="sec-new" aria-pressed="false" aria-label="Show New Passphrase">Show</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="sec-confirm">Confirm New Passphrase</label>
+            <div class="password-wrap">
+              <input id="sec-confirm" type="password" autocomplete="off" spellcheck="false" required>
+              <button type="button" class="btn btn-sm password-toggle" data-toggle-password="sec-confirm" data-field-label="Confirm New Passphrase" aria-controls="sec-confirm" aria-pressed="false" aria-label="Show Confirm New Passphrase">Show</button>
+            </div>
+          </div>
+          <button id="sec-submit" type="submit" class="btn btn-primary btn-full">Rotate Passphrase &amp; Re-encrypt Vault</button>
+        </form>
+        <div class="divider-line"></div>
+        <div class="stack-sm">
+          <p id="sec-session-status" class="muted meta-text">Windows session unlock: checking...</p>
+          <button id="btn-clear-session-cred" type="button" class="btn btn-sm">Clear Windows Session Credential</button>
+        </div>
+        <div class="divider-line"></div>
+        <div class="stack-sm">
+          <h3>Reset Vault</h3>
+          <p class="muted meta-text">Permanently delete all entries, local vault files (<code>aeditimus.enc</code>, <code>aeditimus.enc.bak</code>, <code>aeditimus.enc.tmp</code>), and the Windows session credential. This cannot be undone without an external backup.</p>
+          <button id="btn-clear-data" type="button" class="btn btn-sm btn-danger">Clear Data</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Restore Code / Backup Passphrase Prompt -->
+  <dialog id="modal-restore" class="modal" aria-labelledby="restore-title" aria-describedby="restore-desc">
+    <div class="modal-card">
+      <header class="modal-header">
+        <h2 id="restore-title">Restore Backup</h2>
+        <button type="button" class="btn btn-sm modal-close" data-close-modal="modal-restore" aria-label="Close Restore Dialog">Close</button>
+      </header>
+      <div class="modal-body stack-md">
+        <p id="restore-desc" class="muted meta-text"></p>
+        <div id="restore-alert" class="alert hidden" role="alert"></div>
+        <form id="restore-form" class="stack-md" autocomplete="off">
+          <div id="restore-code-wrap" class="field">
+            <label for="restore-code-input">Recovery Code</label>
+            <textarea id="restore-code-input" rows="4" autocomplete="off" spellcheck="false"></textarea>
+          </div>
+          <div class="field">
+            <label for="restore-passphrase">Backup Passphrase</label>
+            <div class="password-wrap">
+              <input id="restore-passphrase" type="password" autocomplete="off" spellcheck="false" required>
+              <button type="button" class="btn btn-sm password-toggle" data-toggle-password="restore-passphrase" data-field-label="Backup Passphrase" aria-controls="restore-passphrase" aria-pressed="false" aria-label="Show Backup Passphrase">Show</button>
+            </div>
+          </div>
+          <div class="row-end">
+            <button type="button" class="btn" data-close-modal="modal-restore">Cancel</button>
+            <button id="restore-submit" type="submit" class="btn btn-primary">Decrypt &amp; Restore</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Confirm -->
+  <dialog id="modal-confirm" class="modal" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div class="modal-card modal-card-sm">
+      <header class="modal-header">
+        <h2 id="confirm-title">Confirm</h2>
+      </header>
+      <div class="modal-body stack-md">
+        <p id="confirm-message"></p>
+        <div class="row-end">
+          <button id="btn-confirm-cancel" type="button" class="btn">Cancel</button>
+          <button id="btn-confirm-ok" type="button" class="btn btn-danger">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- WebView File Picker Fallback -->
+  <input id="fallback-file-input" class="sr-only" type="file" accept=".enc,application/json" tabindex="-1" aria-hidden="true">
+
+  <!-- Non-blocking Notifications -->
+  <div id="toast-region" class="toast-region" popover="manual" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/js/neutralino.js"></script>
+  <script src="/vault-core.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
