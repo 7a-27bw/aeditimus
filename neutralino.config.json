@@ -5,7 +5,7 @@
   "copyright": "Copyright (c) 2026 Bruen Wayce",
   "description": "Aeditimus",
   "applicationIcon": "resources/icons/appIcon.png",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "defaultMode": "window",
   "port": 0,
   "documentRoot": "/resources/",
@@ -31,7 +31,8 @@
     "window.print"
   ],
   "commandAllowList": [
-    "powershell.exe"
+    "powershell.exe",
+    "secret-tool"
   ],
   "filesystemScopes": {
     "${NL_PATH}": "read-write",
