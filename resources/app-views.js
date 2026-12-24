@@ -387,6 +387,7 @@
     resetPasswordToggles(dom.modalHiddenAuth);
     setAlert(dom.hiddenAuthAlert, "");
     state.hiddenAuthMode = null;
+    state.pendingMoveToHiddenEntryId = null;
   }
 
   function scrubShareModalInputs(dom, state) {
@@ -407,12 +408,37 @@
   }
 
   function scrubEditorDom(dom) {
+    dom.appShell.dataset.viewMode = "active";
+    dom.btnOpenActive.classList.add("is-active");
+    dom.btnOpenActive.setAttribute("aria-pressed", "true");
+    dom.activeCountBadge.textContent = "0";
+    dom.btnOpenHidden.dataset.hiddenState = "unconfigured";
+    dom.btnOpenHidden.classList.remove("is-active");
+    dom.btnOpenHidden.setAttribute("aria-pressed", "false");
+    dom.hiddenBtnLabel.textContent = "Hidden (Off)";
+    dom.hiddenCountBadge.textContent = "0";
+    dom.hiddenCountBadge.classList.add("hidden");
+    dom.btnOpenBin.classList.remove("is-active");
+    dom.btnOpenBin.setAttribute("aria-pressed", "false");
+    dom.binCountBadge.textContent = "0";
+    dom.hiddenSubbar.classList.add("hidden");
+    dom.btnToggleHiddenBin.setAttribute("aria-pressed", "false");
+    dom.hiddenBinCount.textContent = "0";
+    dom.binSubbar.classList.add("hidden");
+    dom.btnEmptyBin.disabled = true;
+    dom.createBar.classList.remove("hidden");
+    dom.globalSearchLabel.textContent = "Search Vault";
     dom.globalSearch.value = "";
     dom.entryList.replaceChildren();
+    dom.emptyState.classList.remove("hidden");
+    dom.entryEditor.classList.add("hidden");
     dom.entryEditor.dataset.readonly = "false";
     dom.entryTypeBadge.textContent = Core.TYPE_LABELS.note;
     dom.entryTypeBadge.dataset.entryType = "note";
     dom.entryTitleInput.value = "";
+    dom.btnTogglePin.textContent = "Pin";
+    dom.btnTogglePin.setAttribute("aria-pressed", "false");
+    dom.btnMoveHidden.classList.add("hidden");
     dom.wlNewTitle.value = "";
     dom.wlNewYear.value = "";
     dom.wlNewStatus.value = "pending";
@@ -1329,7 +1355,7 @@
     dom.btnTogglePin.textContent = entry.pinned ? "Unpin" : "Pin";
     dom.btnTogglePin.setAttribute("aria-pressed", entry.pinned ? "true" : "false");
 
-    const canRelocate = state.hiddenUnlocked && !isReadOnly;
+    const canRelocate = (state.hiddenUnlocked || Boolean(state.vault.hidden)) && !isReadOnly;
     dom.btnMoveHidden.classList.toggle("hidden", !canRelocate);
     if (canRelocate) {
       dom.btnMoveHidden.textContent = inHidden ? "Move to Main Vault" : "Move to Hidden";
