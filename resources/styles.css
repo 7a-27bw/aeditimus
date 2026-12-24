@@ -271,6 +271,16 @@ textarea[readonly] {
   border-color: var(--border-control);
 }
 
+input[type="checkbox"]:disabled,
+.checkbox-row input[type="checkbox"]:disabled,
+.cl-label input[type="checkbox"]:disabled,
+.share-picker-label input[type="checkbox"]:disabled {
+  opacity: 1;
+  filter: none;
+  accent-color: var(--fg);
+  cursor: not-allowed;
+}
+
 select option {
   background: var(--bg);
   color: var(--fg);
@@ -717,7 +727,7 @@ textarea {
   border-color: var(--ghost-violet-border);
 }
 
-#app-shell[data-view-mode="bin"] #bin-subbar {
+#bin-subbar {
   background: var(--ghost-rose-bg);
   border-color: var(--ghost-rose-border);
 }
@@ -970,6 +980,14 @@ textarea {
   flex-wrap: wrap;
   gap: 8px 12px;
   flex-shrink: 0;
+}
+
+#entry-editor[data-readonly="false"] .readonly-banner {
+  display: none;
+}
+
+#entry-editor[data-readonly="true"] .readonly-banner {
+  display: flex;
 }
 
 .readonly-banner-text {
