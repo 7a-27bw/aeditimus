@@ -233,28 +233,31 @@
         Views.setSaveStatus(dom, "Saving...", "saving");
       }
 
-      // Serialize dirty Hidden Vault re-encryption inside the atomic disk commit
+      // Build an immutable write payload so vault.hidden only updates after disk commit succeeds
       let reencryptedHidden = false;
-      let nextHiddenEnvelope = null;
+      let vaultToWrite = vault;
       if (syncHidden && state.hiddenUnlocked && state.hiddenDirty && vault.hidden) {
         if (!state.hiddenCryptoKey) {
           throw new Error("Hidden Vault encryption key is unavailable.");
         }
-        nextHiddenEnvelope = await Core.encryptHiddenEnvelope(
+        const nextHiddenEnvelope = await Core.encryptHiddenEnvelope(
           state.hiddenEntries,
           state.hiddenCryptoKey,
           state.hiddenSaltB64,
           state.hiddenIter
         );
-        vault.hidden = {
-          mode: vault.hidden.mode,
-          envelope: nextHiddenEnvelope
+        vaultToWrite = {
+          ...vault,
+          hidden: {
+            mode: vault.hidden.mode,
+            envelope: nextHiddenEnvelope
+          }
         };
         reencryptedHidden = true;
       }
 
       const result = await persistence.writeVaultAtomic({
-        vault,
+        vault: vaultToWrite,
         cryptoKey,
         saltB64,
         iter,
@@ -264,6 +267,10 @@
         previousPrimaryEnvelope: state.primaryEnvelope
       });
 
+      if (reencryptedHidden) {
+        vault.hidden = vaultToWrite.hidden;
+        state.hiddenDirty = false;
+      }
       state.vaultFileExists = true;
       state.primaryEnvelope = result.envelope;
       state.primaryRawError = false;
@@ -272,9 +279,6 @@
       }
       if (result.bakEnvelope) {
         state.bakEnvelope = result.bakEnvelope;
-      }
-      if (reencryptedHidden) {
-        state.hiddenDirty = false;
       }
       state.dirty = false;
       if (state.unlocked) {
