@@ -434,6 +434,13 @@
   }
 
   // === Confirm & Modal Lifecycle Helpers ===
+  // Guard showModal() against InvalidStateError on Linux WebKitGTK when transitioning an already-open dialog
+  function showModalSafe(dlg) {
+    if (dlg && !dlg.open) {
+      dlg.showModal();
+    }
+  }
+
   function openConfirm(dom, state, title, message, okLabel = "Confirm") {
     if (state.confirmResolver) {
       resolveConfirm(dom, state, false);
@@ -441,7 +448,7 @@
     dom.confirmTitle.textContent = title;
     dom.confirmMessage.textContent = message;
     dom.btnConfirmOk.textContent = okLabel;
-    dom.modalConfirm.showModal();
+    showModalSafe(dom.modalConfirm);
     return new Promise((resolve) => {
       state.confirmResolver = resolve;
     });
@@ -616,7 +623,7 @@
     updateHiddenSecurityPanel(dom, state);
     updateBackupTabButtons(dom, state);
     setSettingsTab(dom, state, initialTab);
-    dom.modalSettings.showModal();
+    showModalSafe(dom.modalSettings);
   }
 
   // === Hidden Auth, Share & Restore Modal Views ===
@@ -717,7 +724,7 @@
       dom.hiddenLockMode.value = "separate";
     }
     syncHiddenAuthModalFields(dom, state);
-    dom.modalHiddenAuth.showModal();
+    showModalSafe(dom.modalHiddenAuth);
     if (mode === "rotate") {
       dom.hiddenCurrent.focus();
     } else {
@@ -792,7 +799,7 @@
       dom.shareCryptoTitle.textContent = "Share Entry";
       dom.shareCryptoDesc.textContent = 'Choose how to share "' + name + '".';
       dom.shareQuickPanel.classList.remove("hidden");
-      dom.modalShareCrypto.showModal();
+      showModalSafe(dom.modalShareCrypto);
       dom.btnQuickShareAedit.focus();
       return;
     }
@@ -810,7 +817,7 @@
       dom.shareConfirm.required = true;
       dom.shareCryptoSubmit.textContent = "Export .aedit";
       dom.shareCryptoForm.classList.remove("hidden");
-      dom.modalShareCrypto.showModal();
+      showModalSafe(dom.modalShareCrypto);
       dom.sharePassphrase.focus();
       return;
     }
@@ -827,7 +834,7 @@
       dom.shareConfirm.required = true;
       dom.shareCryptoSubmit.textContent = "Export .aedit";
       dom.shareCryptoForm.classList.remove("hidden");
-      dom.modalShareCrypto.showModal();
+      showModalSafe(dom.modalShareCrypto);
       dom.sharePassphrase.focus();
       return;
     }
@@ -840,7 +847,7 @@
       dom.sharePassLabel.textContent = "Share Passphrase";
       dom.shareCryptoSubmit.textContent = "Decrypt & Merge";
       dom.shareCryptoForm.classList.remove("hidden");
-      dom.modalShareCrypto.showModal();
+      showModalSafe(dom.modalShareCrypto);
       dom.sharePassphrase.focus();
     }
   }
@@ -870,7 +877,7 @@
       dom.restoreCodeInput.required = false;
     }
 
-    dom.modalRestore.showModal();
+    showModalSafe(dom.modalRestore);
     if (mode === "code") {
       dom.restoreCodeInput.focus();
     } else {
