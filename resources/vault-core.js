@@ -15,6 +15,7 @@
   const MAX_ENC_FILE_BYTES = 32 * 1024 * 1024;
   const MAX_SHARE_FILE_BYTES = 32 * 1024 * 1024;
   const MAX_RUNTIME_ERROR_CHARS = 180;
+  const MAX_PS_ENCODED_CHARS = 7800;
   const BLOB_REVOKE_DELAY_MS = 30000;
   const RECOVERY_PREFIX = "AED1:";
   const SHARE_PREFIX = "AEDS1:";
@@ -153,6 +154,7 @@
       String(DEFAULT_KDF_ITER),
       String(MIN_KDF_ITER),
       String(MAX_KDF_ITER),
+      String(MAX_PS_ENCODED_CHARS),
       String(INTERNAL_VALID_TYPES.size),
       String(INTERNAL_VALID_HIDDEN_MODES.size),
       String(INTERNAL_VALID_FORMATTING.palette.size),
@@ -1139,83 +1141,46 @@
   }
 
   // === Multi-OS Session Credential Backends (Windows Reflection.Emit + Linux secret-tool) ===
-  // In-memory Reflection.Emit P/Invoke via TypeBuilder.DefineMethod + DllImportAttribute (SetLastError = true)
-  // eliminates Add-Type / csc.exe startup latency and %TEMP% assembly writes; uses \x24 escapes for PowerShell variables
+  // Compact in-memory Reflection.Emit P/Invoke via TypeBuilder.DefineMethod + DllImportAttribute (SetLastError = true)
+  // stays well below cmd.exe's 8,191-char ceiling while eliminating Add-Type / csc.exe latency and %TEMP% writes;
+  // uses ECMA-262 \x24 escapes for all PowerShell variables
   const PS_CRED_SCRIPT = [
+    "using namespace System.Reflection",
+    "using namespace System.Reflection.Emit",
+    "using namespace System.Runtime.InteropServices",
     "\x24ErrorActionPreference='Stop'",
-    "if([IntPtr]::Size -ne 8){[Console]::Error.Write('Unsupported pointer size');exit 5}",
+    "\x24z=[IntPtr]::Zero;\x24e=[Console]::Error;\x24o=[Console]::Out;\x24m=[Marshal]",
+    "if([IntPtr]::Size -ne 8){\x24e.Write('Bad arch');exit 5}",
     "\x24raw=(@(\x24input) -join '').Trim()",
-    "if(-not \x24raw){\x24raw=[Console]::In.ReadToEnd().Trim()}",
-    "if(-not \x24raw){[Console]::Error.Write('Empty stdIn');exit 3}",
+    "if(!\x24raw){\x24raw=[Console]::In.ReadToEnd().Trim()}",
+    "if(!\x24raw){\x24e.Write('Empty');exit 3}",
     "\x24r=\x24raw|ConvertFrom-Json",
     "try{",
-    "\x24M=[System.Runtime.InteropServices.Marshal]",
-    "\x24an=[System.Reflection.AssemblyName]::new('ACred')",
-    "\x24ab=[System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly(\x24an,[System.Reflection.Emit.AssemblyBuilderAccess]::Run)",
-    "\x24tb=\x24ab.DefineDynamicModule('M').DefineType('W','Public,Abstract,Sealed')",
-    "\x24dt=[System.Runtime.InteropServices.DllImportAttribute]",
+    "\x24dt=[DllImportAttribute];\x24tb=[AssemblyBuilder]::DefineDynamicAssembly([AssemblyName]::new('A'),1).DefineDynamicModule('M').DefineType('W','Public,Abstract,Sealed')",
     "\x24dc=\x24dt.GetConstructor([type[]]@([string]))",
-    "\x24df=[System.Reflection.FieldInfo[]]@(\x24dt.GetField('EntryPoint'),\x24dt.GetField('CharSet'),\x24dt.GetField('SetLastError'),\x24dt.GetField('PreserveSig'),\x24dt.GetField('CallingConvention'))",
-    "\x24ma=[System.Reflection.MethodAttributes]'Public,Static,PinvokeImpl'",
-    "\x24cc=[System.Reflection.CallingConventions]::Standard",
-    "\x24cs=[System.Runtime.InteropServices.CharSet]::Unicode",
-    "\x24cv=[System.Runtime.InteropServices.CallingConvention]::Winapi",
-    "\x24ps=[System.Reflection.MethodImplAttributes]::PreserveSig",
-    "function Dm(\x24n,\x24ep,\x24rt,\x24pt){",
-    "\x24m=\x24tb.DefineMethod(\x24n,\x24ma,\x24cc,\x24rt,\x24pt)",
-    "\x24m.SetImplementationFlags(\x24ps)",
-    "\x24ca=[System.Reflection.Emit.CustomAttributeBuilder]::new(\x24dc,[object[]]@('advapi32.dll'),\x24df,[object[]]@(\x24ep,\x24cs,\x24true,\x24true,\x24cv))",
-    "\x24m.SetCustomAttribute(\x24ca)",
-    "}",
-    "Dm 'CW' 'CredWriteW' ([bool]) ([type[]]@([IntPtr],[uint32]))",
-    "Dm 'CR' 'CredReadW' ([bool]) ([type[]]@([string],[uint32],[uint32],[IntPtr]))",
-    "Dm 'CD' 'CredDeleteW' ([bool]) ([type[]]@([string],[uint32],[uint32]))",
-    "Dm 'CF' 'CredFree' ([void]) ([type[]]@([IntPtr]))",
-    "\x24W=\x24tb.CreateType()",
-    "}catch{[Console]::Error.Write('Reflection.Emit unavailable');exit 5}",
-    "if(\x24r.a -eq 'write'){",
-    "\x24b=[Text.Encoding]::UTF8.GetBytes([string]\x24r.s)",
-    "\x24z=New-Object byte[] 80",
-    "\x24cp=[IntPtr]::Zero;\x24bp=[IntPtr]::Zero;\x24np=[IntPtr]::Zero;\x24up=[IntPtr]::Zero",
-    "try{",
-    "\x24cp=\x24M::AllocHGlobal(80);\x24M::Copy(\x24z,0,\x24cp,80)",
-    "\x24bp=\x24M::AllocHGlobal([Math]::Max(1,\x24b.Length))",
-    "if(\x24b.Length -gt 0){\x24M::Copy(\x24b,0,\x24bp,\x24b.Length)}",
-    "\x24np=\x24M::StringToCoTaskMemUni([string]\x24r.t)",
-    "\x24up=\x24M::StringToCoTaskMemUni('Aeditimus')",
-    "\x24M::WriteInt32(\x24cp,4,1)",
-    "\x24M::WriteIntPtr(\x24cp,8,\x24np)",
-    "\x24M::WriteInt32(\x24cp,32,\x24b.Length)",
-    "\x24M::WriteIntPtr(\x24cp,40,\x24bp)",
-    "\x24M::WriteInt32(\x24cp,48,1)",
-    "\x24M::WriteIntPtr(\x24cp,72,\x24up)",
-    "if(\x24W::CW(\x24cp,[uint32]0)){[Console]::Out.Write('OK')}else{\x24e=\x24M::GetLastWin32Error();[Console]::Error.Write(\"CredWriteW \x24e\");exit 2}",
-    "}finally{",
-    "[Array]::Clear(\x24b,0,\x24b.Length)",
-    "if(\x24bp -ne [IntPtr]::Zero){if(\x24b.Length -gt 0){\x24M::Copy(\x24b,0,\x24bp,\x24b.Length)}\x24M::FreeHGlobal(\x24bp)}",
-    "if(\x24cp -ne [IntPtr]::Zero){\x24M::Copy(\x24z,0,\x24cp,80);\x24M::FreeHGlobal(\x24cp)}",
-    "if(\x24np -ne [IntPtr]::Zero){\x24M::FreeCoTaskMem(\x24np)}",
-    "if(\x24up -ne [IntPtr]::Zero){\x24M::FreeCoTaskMem(\x24up)}",
-    "}}",
-    "elseif(\x24r.a -eq 'read'){",
-    "\x24pp=[IntPtr]::Zero;\x24p=[IntPtr]::Zero;\x24b=\x24null",
-    "try{",
-    "\x24pp=\x24M::AllocHGlobal(8);\x24M::WriteIntPtr(\x24pp,[IntPtr]::Zero)",
-    "if(\x24W::CR([string]\x24r.t,[uint32]1,[uint32]0,\x24pp)){",
-    "\x24p=\x24M::ReadIntPtr(\x24pp)",
-    "if(\x24p -ne [IntPtr]::Zero){",
-    "\x24sz=\x24M::ReadInt32(\x24p,32);\x24bp=\x24M::ReadIntPtr(\x24p,40)",
-    "if(\x24bp -ne [IntPtr]::Zero -and \x24sz -gt 0){\x24b=New-Object byte[] \x24sz;\x24M::Copy(\x24bp,\x24b,0,\x24sz);[Console]::Out.Write([Text.Encoding]::UTF8.GetString(\x24b))}",
-    "}}else{\x24e=\x24M::GetLastWin32Error();if(\x24e -ne 1168){[Console]::Error.Write(\"CredReadW \x24e\");exit 2}}",
-    "}finally{",
-    "if(\x24null -ne \x24b){[Array]::Clear(\x24b,0,\x24b.Length)}",
-    "if(\x24p -ne [IntPtr]::Zero){\x24W::CF(\x24p)}",
-    "if(\x24pp -ne [IntPtr]::Zero){\x24M::FreeHGlobal(\x24pp)}",
-    "}}",
-    "elseif(\x24r.a -eq 'delete'){",
-    "if(\x24W::CD([string]\x24r.t,[uint32]1,[uint32]0)){[Console]::Out.Write('OK')}",
-    "else{\x24e=\x24M::GetLastWin32Error();if(\x24e -eq 1168){[Console]::Out.Write('OK')}else{[Console]::Error.Write(\"CredDeleteW \x24e\");exit 2}}",
-    "}else{[Console]::Error.Write('Bad action');exit 4}"
+    "\x24df=[FieldInfo[]]@('EntryPoint','CharSet','SetLastError','PreserveSig','CallingConvention'|%{\x24dt.GetField(\x24_)})",
+    "function Dm(\x24a,\x24b,\x24c,[type[]]\x24d){\x24x=\x24tb.DefineMethod(\x24a,'Public,Static,PinvokeImpl',1,\x24c,\x24d);\x24x.SetImplementationFlags(128);\x24x.SetCustomAttribute([CustomAttributeBuilder]::new(\x24dc,@('advapi32.dll'),\x24df,@(\x24b,[CharSet]::Unicode,\x24true,\x24true,[CallingConvention]::Winapi)))}",
+    "\x24u=[uint32];\x24s=[string];\x24i=[IntPtr];\x24bl=[bool]",
+    "Dm CW CredWriteW \x24bl \x24i,\x24u",
+    "Dm CR CredReadW \x24bl \x24s,\x24u,\x24u,\x24i",
+    "Dm CD CredDeleteW \x24bl \x24s,\x24u,\x24u",
+    "Dm CF CredFree ([void]) @(\x24i)",
+    "\x24w=\x24tb.CreateType()",
+    "}catch{\x24e.Write('Emit err');exit 5}",
+    "\x24t=[string]\x24r.t;\x24u0=[uint32]0;\x24u1=[uint32]1;\x24g=[Text.Encoding]::UTF8",
+    "function er(\x24x,\x24k){\x24v=\x24m::GetLastWin32Error();if(\x24v -ne \x24k){\x24e.Write(\"\x24x \x24v\");exit 2}}",
+    "switch(\x24r.a){",
+    "'write'{\x24d=\x24g.GetBytes([string]\x24r.s);\x24a=[byte[]]::new(80);\x24c=\x24z;\x24f=\x24z;\x24n=\x24z;\x24l=\x24z",
+    "try{\x24c=\x24m::AllocHGlobal(80);\x24m::Copy(\x24a,0,\x24c,80);\x24f=\x24m::AllocHGlobal([Math]::Max(1,\x24d.Length));if(\x24d.Length){\x24m::Copy(\x24d,0,\x24f,\x24d.Length)};\x24n=\x24m::StringToCoTaskMemUni(\x24t);\x24l=\x24m::StringToCoTaskMemUni('Aeditimus')",
+    "\x24m::WriteInt32(\x24c,4,1);\x24m::WriteIntPtr(\x24c,8,\x24n);\x24m::WriteInt32(\x24c,32,\x24d.Length);\x24m::WriteIntPtr(\x24c,40,\x24f);\x24m::WriteInt32(\x24c,48,1);\x24m::WriteIntPtr(\x24c,72,\x24l)",
+    "if(\x24w::CW(\x24c,\x24u0)){\x24o.Write('OK')}else{er CW -1}",
+    "}finally{[Array]::Clear(\x24d,0,\x24d.Length);if(\x24f -ne \x24z){if(\x24d.Length){\x24m::Copy(\x24d,0,\x24f,\x24d.Length)};\x24m::FreeHGlobal(\x24f)};if(\x24c -ne \x24z){\x24m::Copy(\x24a,0,\x24c,80);\x24m::FreeHGlobal(\x24c)};if(\x24n -ne \x24z){\x24m::FreeCoTaskMem(\x24n)};if(\x24l -ne \x24z){\x24m::FreeCoTaskMem(\x24l)}}}",
+    "'read'{\x24q=\x24z;\x24p=\x24z;\x24d=\x24null",
+    "try{\x24q=\x24m::AllocHGlobal(8);\x24m::WriteIntPtr(\x24q,\x24z)",
+    "if(\x24w::CR(\x24t,\x24u1,\x24u0,\x24q)){\x24p=\x24m::ReadIntPtr(\x24q);if(\x24p -ne \x24z){\x24k=\x24m::ReadInt32(\x24p,32);\x24f=\x24m::ReadIntPtr(\x24p,40);if(\x24f -ne \x24z -and \x24k -gt 0){\x24d=[byte[]]::new(\x24k);\x24m::Copy(\x24f,\x24d,0,\x24k);\x24o.Write(\x24g.GetString(\x24d))}}}else{er CR 1168}",
+    "}finally{if(\x24d){[Array]::Clear(\x24d,0,\x24d.Length)};if(\x24p -ne \x24z){\x24w::CF(\x24p)};if(\x24q -ne \x24z){\x24m::FreeHGlobal(\x24q)}}}",
+    "'delete'{if(\x24w::CD(\x24t,\x24u1,\x24u0)){\x24o.Write('OK')}else{er CD 1168;\x24o.Write('OK')}}",
+    "default{\x24e.Write('Bad action');exit 4}}"
   ].join("\n");
 
   const PS_CRED_ENCODED = encodePowerShellUtf16Base64(PS_CRED_SCRIPT);
@@ -2085,6 +2050,13 @@
       return false;
     }
     if (
+      typeof PS_CRED_ENCODED !== "string" ||
+      PS_CRED_ENCODED.length === 0 ||
+      PS_CRED_ENCODED.length > MAX_PS_ENCODED_CHARS
+    ) {
+      return false;
+    }
+    if (
       VAULT_FILE !== "aeditimus.enc" ||
       RECOVERY_PREFIX !== "AED1:" ||
       SHARE_PREFIX !== "AEDS1:" ||
@@ -2130,6 +2102,7 @@
     MAX_ENC_FILE_BYTES,
     MAX_SHARE_FILE_BYTES,
     MAX_RUNTIME_ERROR_CHARS,
+    MAX_PS_ENCODED_CHARS,
     RECOVERY_PREFIX,
     SHARE_PREFIX,
     SHARE_FORMAT,
