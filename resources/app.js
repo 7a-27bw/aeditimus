@@ -74,6 +74,7 @@
     hiddenDirty: false,
     hiddenBinView: false,
     hiddenAuthMode: null,
+    pendingMoveToHiddenEntryId: null,
     activeEntryId: null,
     sidebarFilter: "all",
     searchQuery: "",
@@ -131,6 +132,7 @@
     state.hiddenEntries = [];
     state.hiddenDirty = false;
     state.hiddenBinView = false;
+    state.pendingMoveToHiddenEntryId = null;
   }
 
   function scrubVaultMemoryAndDom() {
@@ -347,38 +349,49 @@
       return;
     }
 
-    const backendInfo = Core.getSessionBackendInfo();
-    state.sessionAvailable = backendInfo.supported;
-
     try {
-      state.sessionTarget = await Core.computeSessionTarget();
-    } catch {
-      state.sessionTarget = "local.offline.aeditimus:session";
-    }
+      const backendInfo = Core.getSessionBackendInfo();
+      state.sessionAvailable = backendInfo.supported;
 
-    const disk = await Core.inspectVaultFiles();
-    syncDiskState(disk);
+      // Resolve session target hash and inspect local vault files concurrently for faster startup
+      const [sessionTarget, disk] = await Promise.all([
+        Core.computeSessionTarget().catch(() => "local.offline.aeditimus:session"),
+        Core.inspectVaultFiles()
+      ]);
+      state.sessionTarget = sessionTarget;
+      syncDiskState(disk);
 
-    // Attempt silent session unlock before revealing Gate to avoid startup flash
-    if (state.primaryEnvelope && backendInfo.supported) {
-      const readRes = await Core.readSessionCredential(state.sessionTarget);
-      state.sessionAvailable = readRes.available;
-      state.sessionLastError = readRes.error ? Core.formatRuntimeError(readRes.error) : "";
-      const cred = readRes.cred;
-      if (cred && cred.salt === state.primaryEnvelope.salt && cred.iter === state.primaryEnvelope.iter) {
-        try {
-          const imported = await Core.importRawAesKeyWithVerifier(cred.key);
-          const vault = await Core.decryptEnvelopeWithKey(state.primaryEnvelope, imported.cryptoKey);
-          state.sessionSaved = true;
-          enterVault(vault, imported.cryptoKey, imported.keyVerifierB64, cred.salt, cred.iter);
-          return;
-        } catch {
-          await clearSessionCredential();
+      // Attempt silent session unlock before revealing Gate to avoid startup flash
+      if (state.primaryEnvelope && backendInfo.supported) {
+        const readRes = await Core.readSessionCredential(state.sessionTarget);
+        state.sessionAvailable = Boolean(readRes && readRes.available);
+        state.sessionLastError = readRes && readRes.error ? Core.formatRuntimeError(readRes.error) : "";
+        const cred = readRes ? readRes.cred : null;
+        if (cred && cred.salt === state.primaryEnvelope.salt && cred.iter === state.primaryEnvelope.iter) {
+          try {
+            const imported = await Core.importRawAesKeyWithVerifier(cred.key);
+            const vault = await Core.decryptEnvelopeWithKey(state.primaryEnvelope, imported.cryptoKey);
+            state.sessionSaved = true;
+            enterVault(vault, imported.cryptoKey, imported.keyVerifierB64, cred.salt, cred.iter);
+            return;
+          } catch {
+            try {
+              await clearSessionCredential();
+            } catch {
+              // Non-fatal: continue cleanly to interactive passphrase Gate
+            }
+          }
         }
       }
-    }
 
-    Views.renderGate(dom, state, hasLocalVaultFiles());
+      Views.renderGate(dom, state, hasLocalVaultFiles());
+    } catch (err) {
+      Views.renderGate(dom, state, hasLocalVaultFiles());
+      Views.setAlert(
+        dom.gateAlert,
+        "Startup check encountered an error: " + Core.formatRuntimeError(err)
+      );
+    }
   }
 
   function enterVault(vault, cryptoKey, keyVerifierB64, saltB64, iter) {
@@ -780,8 +793,10 @@
         state.hiddenEntries = [];
         state.hiddenDirty = false;
         state.hiddenBinView = false;
+        state.pendingMoveToHiddenEntryId = null;
 
         dom.modalHiddenAuth.close();
+        Views.updateHiddenSecurityPanel(dom, state);
         switchViewMode("hidden");
         Views.showToast(dom, "Hidden Vault enabled and unlocked.");
         return;
@@ -849,9 +864,33 @@
         state.hiddenDirty = false;
         state.hiddenBinView = false;
 
+        // Capture any queued unlock-then-relocate target before modal close scrubs dialog state
+        const pendingMoveId = state.pendingMoveToHiddenEntryId;
+        state.pendingMoveToHiddenEntryId = null;
+
+        let movedEntry = null;
+        if (pendingMoveId) {
+          const idx = state.vault.entries.findIndex((e) => e.id === pendingMoveId && !e.deletedAt);
+          if (idx !== -1) {
+            movedEntry = state.vault.entries[idx];
+            state.vault.entries.splice(idx, 1);
+            movedEntry.updatedAt = Core.nowIso();
+            state.hiddenEntries.unshift(movedEntry);
+            state.hiddenDirty = true;
+          }
+        }
+
         dom.modalHiddenAuth.close();
+        Views.updateHiddenSecurityPanel(dom, state);
         switchViewMode("hidden");
-        Views.showToast(dom, "Hidden Vault unlocked.");
+        if (movedEntry) {
+          state.activeEntryId = movedEntry.id;
+          scheduleSave(true);
+          renderAllView();
+          Views.showToast(dom, "Hidden Vault unlocked and entry moved to Hidden Vault.");
+        } else {
+          Views.showToast(dom, "Hidden Vault unlocked.");
+        }
         return;
       }
 
@@ -1584,7 +1623,7 @@
 
   async function runQuickReadOnlyExport(format, triggerBtn = null) {
     const entry = state.shareContext && state.shareContext.payload;
-    if (!entry || entry.deletedAt) {
+    if (!entry || entry.deletedAt || state.clearing || state.locking || state.closing) {
       return;
     }
     if (Views.isHiddenActiveMode(state)) {
@@ -1595,11 +1634,36 @@
         "This entry belongs to your Hidden Vault. Exporting an unencrypted read-only copy writes plaintext outside Aeditimus. Continue?",
         "Export Unencrypted"
       );
-      if (!ok) {
+      if (!ok || !state.unlocked || state.clearing || state.locking || state.closing) {
         return;
       }
     }
     await runReadOnlyExport(format, [entry], triggerBtn);
+  }
+
+  async function handlePrintActiveEntry() {
+    const entry = Views.getActiveEntry(state);
+    if (!entry || entry.deletedAt || !state.unlocked || state.clearing || state.locking || state.closing) {
+      return;
+    }
+    dom.btnPrintEntry.disabled = true;
+    try {
+      if (Views.isHiddenActiveMode(state)) {
+        const ok = await Views.openConfirm(
+          dom,
+          state,
+          "Print Unencrypted Hidden Entry",
+          "This entry belongs to your Hidden Vault. Printing or saving as PDF exposes plaintext outside Aeditimus. Continue?",
+          "Print / PDF"
+        );
+        if (!ok || !state.unlocked || state.clearing || state.locking || state.closing) {
+          return;
+        }
+      }
+      await Views.printEntries(dom, [entry]);
+    } finally {
+      dom.btnPrintEntry.disabled = false;
+    }
   }
 
   // === Entry CRUD, Move to Bin, Restore, Delete Permanently, Empty Bin & Relocate ===
@@ -1738,7 +1802,19 @@
 
   function moveActiveEntryBetweenVaults() {
     const entry = Views.getActiveEntry(state);
-    if (!entry || entry.deletedAt || !state.hiddenUnlocked || state.clearing || state.locking || state.closing) {
+    if (!entry || entry.deletedAt || state.clearing || state.locking || state.closing || state.hiddenBusy) {
+      return;
+    }
+
+    // If Hidden Vault is configured but locked, prompt to unlock and complete relocation upon auth
+    if (!state.hiddenUnlocked) {
+      if (!state.vault.hidden) {
+        return;
+      }
+      Views.openHiddenAuthModal(dom, state, "unlock");
+      if (dom.modalHiddenAuth.open) {
+        state.pendingMoveToHiddenEntryId = entry.id;
+      }
       return;
     }
 
@@ -1928,12 +2004,7 @@
       Views.openShareModal(dom, state, "quick", entry);
     });
 
-    dom.btnPrintEntry.addEventListener("click", () => {
-      const entry = Views.getActiveEntry(state);
-      if (entry && !entry.deletedAt) {
-        Views.printEntries(dom, [entry]);
-      }
-    });
+    dom.btnPrintEntry.addEventListener("click", handlePrintActiveEntry);
 
     dom.btnMoveToBin.addEventListener("click", moveActiveEntryToBin);
 
@@ -2286,7 +2357,10 @@
     // Hidden Vault Auth Modal
     dom.hiddenLockMode.addEventListener("change", () => Views.syncHiddenAuthModalFields(dom, state));
     dom.hiddenAuthForm.addEventListener("submit", handleHiddenAuthSubmit);
-    dom.modalHiddenAuth.addEventListener("close", () => Views.scrubHiddenAuthModalInputs(dom, state));
+    dom.modalHiddenAuth.addEventListener("close", () => {
+      Views.scrubHiddenAuthModalInputs(dom, state);
+      state.pendingMoveToHiddenEntryId = null;
+    });
 
     // Share / .aedit Modal
     dom.btnQuickShareAedit.addEventListener("click", () => {
@@ -2369,6 +2443,9 @@
   Neutralino.init();
   Neutralino.events.on("windowClose", handleWindowClose);
   Neutralino.events.on("ready", () => {
-    bootVault();
+    bootVault().catch((err) => {
+      Views.renderGate(dom, state, hasLocalVaultFiles());
+      Views.setAlert(dom.gateAlert, "Startup failed: " + Core.formatRuntimeError(err));
+    });
   });
 })();
