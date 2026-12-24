@@ -2,6 +2,8 @@
   "use strict";
 
   const Core = window.AeditimusCore;
+  const Views = window.AeditimusViews;
+
   function assertCoreIntegrity() {
     if (
       !Core ||
@@ -13,11 +15,28 @@
       throw new Error("AeditimusCore failed integrity verification or did not load before app.js.");
     }
   }
-  assertCoreIntegrity();
 
-  const VALID_SAVE_STATES = Object.freeze(new Set(["saved", "unsaved", "saving", "error"]));
+  function assertViewsIntegrity() {
+    if (
+      !Views ||
+      window.AeditimusViews !== Views ||
+      !Object.isFrozen(Views) ||
+      typeof Views.verifyIntegrity !== "function" ||
+      !Views.verifyIntegrity()
+    ) {
+      throw new Error("AeditimusViews failed integrity verification or did not load before app.js.");
+    }
+  }
+
+  function assertRuntimeIntegrity() {
+    assertCoreIntegrity();
+    assertViewsIntegrity();
+  }
+
+  assertRuntimeIntegrity();
 
   // === Runtime State ===
+  // viewMode values: "active", "bin", or "hidden"
   // gateMode values: "create" or "unlock"
   const state = {
     booted: false,
@@ -25,8 +44,12 @@
     locking: false,
     clearing: false,
     importingEnc: false,
+    importingShare: false,
+    hiddenBusy: false,
     unlocked: false,
     gateMode: "unlock",
+    viewMode: "active",
+    settingsTab: "formatting",
     primaryEnvelope: null,
     primaryRawError: false,
     bakEnvelope: null,
@@ -42,6 +65,15 @@
     saltB64: null,
     iter: Core.DEFAULT_KDF_ITER,
     vault: Core.createBlankVault(),
+    hiddenUnlocked: false,
+    hiddenCryptoKey: null,
+    hiddenKeyVerifierB64: null,
+    hiddenSaltB64: null,
+    hiddenIter: Core.DEFAULT_KDF_ITER,
+    hiddenEntries: [],
+    hiddenDirty: false,
+    hiddenBinView: false,
+    hiddenAuthMode: null,
     activeEntryId: null,
     sidebarFilter: "all",
     searchQuery: "",
@@ -49,136 +81,14 @@
     dirty: false,
     saveTimer: null,
     restoreContext: null,
+    shareContext: null,
     confirmResolver: null
   };
 
   const persistence = Core.createPersistenceQueue();
+  const dom = Views.createDomCache();
 
-  // === DOM Cache ===
-  const byId = (id) => document.getElementById(id);
-  const dom = {
-    gateScreen: byId("gate-screen"),
-    gateTitle: byId("gate-title"),
-    gateSubtitle: byId("gate-subtitle"),
-    gateAlert: byId("gate-alert"),
-    gateForm: byId("gate-form"),
-    gatePassphrase: byId("gate-passphrase"),
-    gateConfirmWrap: byId("gate-confirm-wrap"),
-    gateConfirm: byId("gate-confirm"),
-    gateSessionWrap: byId("gate-session-wrap"),
-    gateSessionRemember: byId("gate-session-remember"),
-    gateSubmit: byId("gate-submit"),
-    btnGateRecoverBak: byId("btn-gate-recover-bak"),
-    btnGateImportEnc: byId("btn-gate-import-enc"),
-    btnGateImportCode: byId("btn-gate-import-code"),
-    btnGateClearData: byId("btn-gate-clear-data"),
-
-    appShell: byId("app-shell"),
-    saveStatus: byId("save-status"),
-    globalSearch: byId("global-search"),
-    typeFilters: byId("type-filters"),
-    createBar: byId("create-bar"),
-    entryList: byId("entry-list"),
-    btnOpenFormatting: byId("btn-open-formatting"),
-    btnOpenBackup: byId("btn-open-backup"),
-    btnOpenSecurity: byId("btn-open-security"),
-    btnLockVault: byId("btn-lock-vault"),
-
-    emptyState: byId("empty-state"),
-    entryEditor: byId("entry-editor"),
-    entryTypeBadge: byId("entry-type-badge"),
-    entryTitleInput: byId("entry-title-input"),
-    btnTogglePin: byId("btn-toggle-pin"),
-    btnPrintEntry: byId("btn-print-entry"),
-    btnDeleteEntry: byId("btn-delete-entry"),
-
-    viewWatchlist: byId("view-watchlist"),
-    wlFilterBar: byId("wl-filter-bar"),
-    wlStats: byId("wl-stats"),
-    btnWlBulkToggle: byId("btn-wl-bulk-toggle"),
-    wlAddForm: byId("wl-add-form"),
-    wlNewTitle: byId("wl-new-title"),
-    wlNewYear: byId("wl-new-year"),
-    wlNewStatus: byId("wl-new-status"),
-    wlBulkPanel: byId("wl-bulk-panel"),
-    wlBulkInput: byId("wl-bulk-input"),
-    btnWlBulkCancel: byId("btn-wl-bulk-cancel"),
-    btnWlBulkImport: byId("btn-wl-bulk-import"),
-    wlTbody: byId("wl-tbody"),
-    wlEmptyHint: byId("wl-empty-hint"),
-
-    viewChecklist: byId("view-checklist"),
-    clAddForm: byId("cl-add-form"),
-    clNewText: byId("cl-new-text"),
-    clStats: byId("cl-stats"),
-    btnClClearDone: byId("btn-cl-clear-done"),
-    clList: byId("cl-list"),
-    clEmptyHint: byId("cl-empty-hint"),
-
-    viewNote: byId("view-note"),
-    noteBody: byId("note-body"),
-    noteStats: byId("note-stats"),
-
-    viewLetter: byId("view-letter"),
-    letterDate: byId("letter-date"),
-    letterRecipient: byId("letter-recipient"),
-    letterSubject: byId("letter-subject"),
-    letterBody: byId("letter-body"),
-    letterSignoff: byId("letter-signoff"),
-
-    printSheet: byId("print-sheet"),
-
-    modalFormatting: byId("modal-formatting"),
-    fmtPalette: byId("fmt-palette"),
-    fmtFont: byId("fmt-font"),
-    fmtSize: byId("fmt-size"),
-    fmtLeading: byId("fmt-leading"),
-    fmtWidth: byId("fmt-width"),
-    fmtAlign: byId("fmt-align"),
-    btnFmtReset: byId("btn-fmt-reset"),
-
-    modalBackup: byId("modal-backup"),
-    btnCopyRecoveryCode: byId("btn-copy-recovery-code"),
-    btnOpenRestoreCode: byId("btn-open-restore-code"),
-    btnExportEnc: byId("btn-export-enc"),
-    btnImportEnc: byId("btn-import-enc"),
-    btnExportHtml: byId("btn-export-html"),
-    btnExportPdf: byId("btn-export-pdf"),
-    btnExportMd: byId("btn-export-md"),
-    btnExportTxt: byId("btn-export-txt"),
-
-    modalSecurity: byId("modal-security"),
-    secAlert: byId("sec-alert"),
-    secForm: byId("sec-form"),
-    secCurrent: byId("sec-current"),
-    secNew: byId("sec-new"),
-    secConfirm: byId("sec-confirm"),
-    secSubmit: byId("sec-submit"),
-    secSessionStatus: byId("sec-session-status"),
-    btnClearSessionCred: byId("btn-clear-session-cred"),
-    btnClearData: byId("btn-clear-data"),
-
-    modalRestore: byId("modal-restore"),
-    restoreTitle: byId("restore-title"),
-    restoreDesc: byId("restore-desc"),
-    restoreAlert: byId("restore-alert"),
-    restoreForm: byId("restore-form"),
-    restoreCodeWrap: byId("restore-code-wrap"),
-    restoreCodeInput: byId("restore-code-input"),
-    restorePassphrase: byId("restore-passphrase"),
-    restoreSubmit: byId("restore-submit"),
-
-    modalConfirm: byId("modal-confirm"),
-    confirmTitle: byId("confirm-title"),
-    confirmMessage: byId("confirm-message"),
-    btnConfirmCancel: byId("btn-confirm-cancel"),
-    btnConfirmOk: byId("btn-confirm-ok"),
-
-    fallbackFileInput: byId("fallback-file-input"),
-    toastRegion: byId("toast-region")
-  };
-
-  // === Disk State Helpers ===
+  // === Disk, Pool & Memory Helpers ===
   function syncDiskState(disk) {
     state.primaryEnvelope = disk ? disk.primaryEnvelope : null;
     state.primaryRawError = Boolean(disk && disk.primaryRawError);
@@ -198,108 +108,29 @@
     );
   }
 
-  // === Password Visibility Helpers ===
-  function setPasswordVisibility(toggleBtn, visible) {
-    if (!toggleBtn) {
-      return;
-    }
-    const inputId = toggleBtn.dataset.togglePassword;
-    const input = inputId ? byId(inputId) : null;
-    const fieldLabel = toggleBtn.dataset.fieldLabel || "Passphrase";
-    const show = Boolean(visible);
-    if (input) {
-      input.type = show ? "text" : "password";
-    }
-    toggleBtn.textContent = show ? "Hide" : "Show";
-    toggleBtn.setAttribute("aria-pressed", show ? "true" : "false");
-    toggleBtn.setAttribute("aria-label", (show ? "Hide " : "Show ") + fieldLabel);
-  }
-
-  function resetPasswordToggles(rootEl = document) {
-    if (!rootEl || typeof rootEl.querySelectorAll !== "function") {
-      return;
-    }
-    const toggles = rootEl.querySelectorAll("[data-toggle-password]");
-    toggles.forEach((btn) => setPasswordVisibility(btn, false));
-  }
-
-  // === UI Notification & Modal Helpers ===
-  function promoteToastPopover() {
-    const region = dom.toastRegion;
-    if (!region || typeof region.showPopover !== "function") {
-      return;
-    }
-    try {
-      // Re-promote popover above any active <dialog>.showModal() in the browser top layer
-      if (region.matches(":popover-open")) {
-        region.hidePopover();
-      }
-      region.showPopover();
-    } catch {
-      // Fallback to standard fixed positioning if popover promotion is unavailable
-    }
-  }
-
-  function hideToastPopoverIfEmpty() {
-    const region = dom.toastRegion;
-    if (!region || region.childElementCount > 0 || typeof region.hidePopover !== "function") {
-      return;
-    }
-    try {
-      if (region.matches(":popover-open")) {
-        region.hidePopover();
-      }
-    } catch {
-      // Ignore transient popover state errors
-    }
-  }
-
-  function showToast(message) {
-    promoteToastPopover();
-    const el = document.createElement("div");
-    el.className = "toast";
-    el.textContent = String(message || "");
-    dom.toastRegion.appendChild(el);
-    setTimeout(() => {
-      el.remove();
-      hideToastPopoverIfEmpty();
-    }, 3600);
-  }
-
-  function setAlert(el, message) {
-    if (!message) {
-      el.textContent = "";
-      el.classList.add("hidden");
+  function setCurrentPool(nextEntries) {
+    if (Views.isHiddenActiveMode(state)) {
+      state.hiddenEntries = nextEntries;
+      state.hiddenDirty = true;
     } else {
-      el.textContent = String(message);
-      el.classList.remove("hidden");
+      state.vault.entries = nextEntries;
     }
   }
 
-  function setSaveStatus(label, saveState = "saved") {
-    const normalizedState = VALID_SAVE_STATES.has(saveState) ? saveState : "saved";
-    dom.saveStatus.textContent = label;
-    dom.saveStatus.dataset.saveState = normalizedState;
+  function selectFirstVisibleEntry() {
+    const visible = Views.getVisiblePoolEntries(state);
+    state.activeEntryId = visible.length > 0 ? visible[0].id : null;
   }
 
-  function clearPrintSheet() {
-    dom.printSheet.replaceChildren();
-  }
-
-  function scrubSecurityModalInputs() {
-    dom.secCurrent.value = "";
-    dom.secNew.value = "";
-    dom.secConfirm.value = "";
-    resetPasswordToggles(dom.modalSecurity);
-    setAlert(dom.secAlert, "");
-  }
-
-  function scrubRestoreModalInputs() {
-    dom.restoreCodeInput.value = "";
-    dom.restorePassphrase.value = "";
-    resetPasswordToggles(dom.modalRestore);
-    setAlert(dom.restoreAlert, "");
-    state.restoreContext = null;
+  function scrubHiddenMemory() {
+    state.hiddenUnlocked = false;
+    state.hiddenCryptoKey = null;
+    state.hiddenKeyVerifierB64 = null;
+    state.hiddenSaltB64 = null;
+    state.hiddenIter = Core.DEFAULT_KDF_ITER;
+    state.hiddenEntries = [];
+    state.hiddenDirty = false;
+    state.hiddenBinView = false;
   }
 
   function scrubVaultMemoryAndDom() {
@@ -308,7 +139,9 @@
       state.saveTimer = null;
     }
 
+    scrubHiddenMemory();
     state.unlocked = false;
+    state.viewMode = "active";
     state.cryptoKey = null;
     state.keyVerifierB64 = null;
     state.saltB64 = null;
@@ -320,120 +153,62 @@
     state.wlFilter = "all";
     state.dirty = false;
 
-    dom.globalSearch.value = "";
-    dom.entryList.replaceChildren();
-    dom.entryTypeBadge.textContent = Core.TYPE_LABELS.note;
-    dom.entryTypeBadge.dataset.entryType = "note";
-    dom.entryTitleInput.value = "";
-    dom.wlNewTitle.value = "";
-    dom.wlNewYear.value = "";
-    dom.wlNewStatus.value = "pending";
-    dom.wlBulkInput.value = "";
+    Views.scrubEditorDom(dom);
+  }
+
+  function handleSelectEntry(entryId) {
+    state.activeEntryId = entryId;
+    state.wlFilter = "all";
     dom.wlBulkPanel.classList.add("hidden");
-    dom.wlTbody.replaceChildren();
-    dom.clNewText.value = "";
-    dom.clList.replaceChildren();
-    dom.noteBody.value = "";
-    dom.noteStats.textContent = "0 words";
-    dom.letterDate.value = "";
-    dom.letterRecipient.value = "";
-    dom.letterSubject.value = "";
-    dom.letterBody.value = "";
-    dom.letterSignoff.value = "";
-    setSaveStatus("Saved", "saved");
-    clearPrintSheet();
-    resetPasswordToggles(document);
+    Views.renderEntryList(dom, state, handleSelectEntry);
+    Views.renderWorkspace(dom, state, touchEntry);
   }
 
-  function openConfirm(title, message, okLabel = "Confirm") {
-    if (state.confirmResolver) {
-      resolveConfirm(false);
-    }
-    dom.confirmTitle.textContent = title;
-    dom.confirmMessage.textContent = message;
-    dom.btnConfirmOk.textContent = okLabel;
-    dom.modalConfirm.showModal();
-    return new Promise((resolve) => {
-      state.confirmResolver = resolve;
+  function renderAllView() {
+    Views.renderAll(dom, state, {
+      onSelectEntry: handleSelectEntry,
+      onMutate: touchEntry
     });
-  }
-
-  function resolveConfirm(result) {
-    const fn = state.confirmResolver;
-    state.confirmResolver = null;
-    if (dom.modalConfirm.open) {
-      dom.modalConfirm.close();
-    }
-    if (fn) {
-      fn(Boolean(result));
-    }
-  }
-
-  function closeAllModals() {
-    resolveConfirm(false);
-    const dialogs = [
-      dom.modalFormatting,
-      dom.modalBackup,
-      dom.modalSecurity,
-      dom.modalRestore,
-      dom.modalConfirm
-    ];
-    for (const dlg of dialogs) {
-      if (dlg && dlg.open) {
-        dlg.close();
-      }
-    }
-    scrubSecurityModalInputs();
-    scrubRestoreModalInputs();
-  }
-
-  function updateSessionStatusText() {
-    if (!state.sessionAvailable) {
-      const detail = state.sessionLastError
-        ? " (" + Core.formatRuntimeError(state.sessionLastError) + ")"
-        : "";
-      dom.secSessionStatus.textContent =
-        "Windows session unlock unavailable" + detail + "; using interactive passphrase unlock.";
-    } else if (state.sessionSaved) {
-      dom.secSessionStatus.textContent =
-        "Windows session unlock is active for this logon session (CRED_PERSIST_SESSION).";
-    } else {
-      dom.secSessionStatus.textContent =
-        "No session credential stored. Next launch will ask for your passphrase.";
-    }
   }
 
   // === Session Credential Wrappers ===
   async function persistSessionCredential(saltB64, iter, sessionKeyB64) {
-    if (!sessionKeyB64) {
+    const info = Core.getSessionBackendInfo();
+    if (!info.supported || !sessionKeyB64) {
       return false;
     }
     const res = await Core.writeSessionCredential(state.sessionTarget, saltB64, iter, sessionKeyB64);
     state.sessionAvailable = res.available;
     state.sessionSaved = res.ok;
     state.sessionLastError = res.error ? Core.formatRuntimeError(res.error) : "";
-    updateSessionStatusText();
+    Views.updateSessionStatusText(dom, state);
     if (!res.ok) {
-      showToast("Session unlock failed: " + state.sessionLastError);
+      Views.showToast(dom, "Session unlock failed: " + state.sessionLastError);
     }
     return res.ok;
   }
 
   async function clearSessionCredential() {
+    const info = Core.getSessionBackendInfo();
+    if (!info.supported) {
+      state.sessionSaved = false;
+      Views.updateSessionStatusText(dom, state);
+      return { ok: true, error: "" };
+    }
     const res = await Core.deleteSessionCredential(state.sessionTarget);
     if (res.ok) {
       state.sessionSaved = false;
     }
     const sanitizedError = res.error ? Core.formatRuntimeError(res.error) : "";
     state.sessionLastError = sanitizedError;
-    updateSessionStatusText();
+    Views.updateSessionStatusText(dom, state);
     return { ok: res.ok, error: sanitizedError };
   }
 
   // === Serialized Persistence Orchestration ===
   function commitVaultToDisk(overrides = null) {
     return persistence.enqueue(async () => {
-      assertCoreIntegrity();
+      assertRuntimeIntegrity();
       const vault = overrides && overrides.vault ? overrides.vault : state.vault;
       const cryptoKey = overrides && overrides.cryptoKey ? overrides.cryptoKey : state.cryptoKey;
       const saltB64 = overrides && overrides.saltB64 ? overrides.saltB64 : state.saltB64;
@@ -448,13 +223,34 @@
       const allowCopyFallback = overrides && typeof overrides.allowCopyFallback === "boolean"
         ? overrides.allowCopyFallback
         : hasExisting;
+      const syncHidden = !overrides || overrides.syncHidden !== false;
 
       if (!cryptoKey) {
         throw new Error("Vault encryption key is unavailable.");
       }
 
       if (state.unlocked) {
-        setSaveStatus("Saving...", "saving");
+        Views.setSaveStatus(dom, "Saving...", "saving");
+      }
+
+      // Serialize dirty Hidden Vault re-encryption inside the atomic disk commit
+      let reencryptedHidden = false;
+      let nextHiddenEnvelope = null;
+      if (syncHidden && state.hiddenUnlocked && state.hiddenDirty && vault.hidden) {
+        if (!state.hiddenCryptoKey) {
+          throw new Error("Hidden Vault encryption key is unavailable.");
+        }
+        nextHiddenEnvelope = await Core.encryptHiddenEnvelope(
+          state.hiddenEntries,
+          state.hiddenCryptoKey,
+          state.hiddenSaltB64,
+          state.hiddenIter
+        );
+        vault.hidden = {
+          mode: vault.hidden.mode,
+          envelope: nextHiddenEnvelope
+        };
+        reencryptedHidden = true;
       }
 
       const result = await persistence.writeVaultAtomic({
@@ -477,9 +273,12 @@
       if (result.bakEnvelope) {
         state.bakEnvelope = result.bakEnvelope;
       }
+      if (reencryptedHidden) {
+        state.hiddenDirty = false;
+      }
       state.dirty = false;
       if (state.unlocked) {
-        setSaveStatus("Saved", "saved");
+        Views.setSaveStatus(dom, "Saved", "saved");
       }
       return result.envelope;
     });
@@ -490,18 +289,21 @@
       return persistence.whenIdle();
     }
     return commitVaultToDisk().catch((err) => {
-      setSaveStatus("Save Error", "error");
+      Views.setSaveStatus(dom, "Save Error", "error");
       const msg = err ? Core.formatRuntimeError(err) : "file locked or inaccessible";
-      showToast("Save failed (in-memory state kept): " + msg);
+      Views.showToast(dom, "Save failed (in-memory state kept): " + msg);
     });
   }
 
-  function scheduleSave() {
+  function scheduleSave(markHiddenDirty = false) {
     if (!state.unlocked || state.locking || state.clearing || state.closing) {
       return;
     }
+    if (markHiddenDirty) {
+      state.hiddenDirty = true;
+    }
     state.dirty = true;
-    setSaveStatus("Unsaved...", "unsaved");
+    Views.setSaveStatus(dom, "Unsaved...", "unsaved");
     if (state.saveTimer !== null) {
       clearTimeout(state.saveTimer);
     }
@@ -516,62 +318,33 @@
       clearTimeout(state.saveTimer);
       state.saveTimer = null;
     }
-    if (state.dirty && state.unlocked && state.cryptoKey && !state.clearing) {
+    if ((state.dirty || state.hiddenDirty) && state.unlocked && state.cryptoKey && !state.clearing) {
       await enqueueBackgroundSave();
     } else {
       await persistence.whenIdle();
     }
   }
 
-  // === Formatting Application ===
-  function applyFormatting(fmt) {
-    const merged = { ...Core.DEFAULT_FORMATTING, ...fmt };
-    const f = {
-      palette: Core.VALID_FORMATTING.palette.has(merged.palette) ? merged.palette : Core.DEFAULT_FORMATTING.palette,
-      font: Core.VALID_FORMATTING.font.has(merged.font) ? merged.font : Core.DEFAULT_FORMATTING.font,
-      size: Core.VALID_FORMATTING.size.has(merged.size) ? merged.size : Core.DEFAULT_FORMATTING.size,
-      leading: Core.VALID_FORMATTING.leading.has(merged.leading) ? merged.leading : Core.DEFAULT_FORMATTING.leading,
-      width: Core.VALID_FORMATTING.width.has(merged.width) ? merged.width : Core.DEFAULT_FORMATTING.width,
-      align: Core.VALID_FORMATTING.align.has(merged.align) ? merged.align : Core.DEFAULT_FORMATTING.align
-    };
-    const root = document.documentElement;
-    root.dataset.palette = f.palette;
-    root.dataset.font = f.font;
-    root.dataset.size = f.size;
-    root.dataset.leading = f.leading;
-    root.dataset.width = f.width;
-    root.dataset.align = f.align;
-
-    const metaScheme = document.querySelector('meta[name="color-scheme"]');
-    if (metaScheme) {
-      metaScheme.content = f.palette === "light" ? "light" : "dark";
-    }
-
-    dom.fmtPalette.value = f.palette;
-    dom.fmtFont.value = f.font;
-    dom.fmtSize.value = f.size;
-    dom.fmtLeading.value = f.leading;
-    dom.fmtWidth.value = f.width;
-    dom.fmtAlign.value = f.align;
-  }
-
-  // === Gate, Boot & Session Lifecycle ===
+  // === Gate, Zero-Flash Boot & Session Lifecycle ===
   async function bootVault() {
     if (state.booted) {
       return;
     }
     state.booted = true;
-    applyFormatting(Core.DEFAULT_FORMATTING);
+    Views.applyFormatting(dom, Core.DEFAULT_FORMATTING);
 
     try {
-      assertCoreIntegrity();
+      assertRuntimeIntegrity();
       Core.assertSubtleCrypto();
     } catch (err) {
-      renderGate();
-      setAlert(dom.gateAlert, err ? Core.formatRuntimeError(err) : "Web Crypto API unavailable.");
+      Views.renderGate(dom, state, hasLocalVaultFiles());
+      Views.setAlert(dom.gateAlert, err ? Core.formatRuntimeError(err) : "Web Crypto API unavailable.");
       dom.gateSubmit.disabled = true;
       return;
     }
+
+    const backendInfo = Core.getSessionBackendInfo();
+    state.sessionAvailable = backendInfo.supported;
 
     try {
       state.sessionTarget = await Core.computeSessionTarget();
@@ -582,8 +355,8 @@
     const disk = await Core.inspectVaultFiles();
     syncDiskState(disk);
 
-    // Attempt silent session unlock when primary envelope is healthy
-    if (state.primaryEnvelope) {
+    // Attempt silent session unlock before revealing Gate to avoid startup flash
+    if (state.primaryEnvelope && backendInfo.supported) {
       const readRes = await Core.readSessionCredential(state.sessionTarget);
       state.sessionAvailable = readRes.available;
       state.sessionLastError = readRes.error ? Core.formatRuntimeError(readRes.error) : "";
@@ -601,63 +374,11 @@
       }
     }
 
-    renderGate();
-  }
-
-  function renderGate() {
-    state.unlocked = false;
-    dom.appShell.classList.add("hidden");
-    dom.gateScreen.classList.remove("hidden");
-    dom.gatePassphrase.value = "";
-    dom.gateConfirm.value = "";
-    resetPasswordToggles(dom.gateScreen);
-    setAlert(dom.gateAlert, "");
-
-    const hasPrimary = Boolean(state.primaryEnvelope);
-    const hasBak = Boolean(state.bakEnvelope);
-    const hasLocalFiles = hasLocalVaultFiles();
-
-    dom.btnGateClearData.classList.toggle("hidden", !hasLocalFiles);
-
-    if (hasPrimary) {
-      state.gateMode = "unlock";
-      dom.gateTitle.textContent = "Unlock Vault";
-      dom.gateSubtitle.textContent = "Enter your master passphrase to decrypt aeditimus.enc.";
-      dom.gateSubmit.textContent = "Unlock";
-      dom.gateConfirmWrap.classList.add("hidden");
-      dom.gateConfirm.required = false;
-      dom.btnGateRecoverBak.classList.toggle("hidden", !hasBak);
-    } else if (!state.primaryRawError && !hasBak) {
-      state.gateMode = "create";
-      dom.gateTitle.textContent = "Create Vault";
-      dom.gateSubtitle.textContent = "Set a master passphrase. Forgotten passphrases cannot be recovered.";
-      dom.gateSubmit.textContent = "Create Vault";
-      dom.gateConfirmWrap.classList.remove("hidden");
-      dom.gateConfirm.required = true;
-      dom.btnGateRecoverBak.classList.add("hidden");
-    } else {
-      // Primary file missing or corrupted while .bak exists (or primary corrupted alone)
-      state.gateMode = hasBak ? "unlock" : "create";
-      dom.gateTitle.textContent = hasBak ? "Vault Recovery Needed" : "Primary Vault Unreadable";
-      dom.gateSubtitle.textContent = hasBak
-        ? "aeditimus.enc is missing or unreadable, but snapshot aeditimus.enc.bak is available."
-        : "aeditimus.enc is corrupted. Restore a backup below or create a fresh vault.";
-      dom.gateSubmit.textContent = hasBak ? "Unlock Snapshot (.bak)" : "Create New Vault";
-      dom.gateConfirmWrap.classList.toggle("hidden", hasBak);
-      dom.gateConfirm.required = !hasBak;
-      dom.btnGateRecoverBak.classList.toggle("hidden", !hasBak);
-      setAlert(
-        dom.gateAlert,
-        hasBak
-          ? "Primary aeditimus.enc failed integrity checks. Enter your passphrase to recover from aeditimus.enc.bak."
-          : "Primary aeditimus.enc could not be parsed. Use Restore from .enc Backup or Recovery Code."
-      );
-    }
-
-    dom.gatePassphrase.focus();
+    Views.renderGate(dom, state, hasLocalVaultFiles());
   }
 
   function enterVault(vault, cryptoKey, keyVerifierB64, saltB64, iter) {
+    scrubHiddenMemory();
     state.vault = vault;
     state.cryptoKey = cryptoKey;
     state.keyVerifierB64 = keyVerifierB64;
@@ -665,27 +386,29 @@
     state.iter = iter;
     state.unlocked = true;
     state.dirty = false;
+    state.viewMode = "active";
     state.sidebarFilter = "all";
     state.searchQuery = "";
     state.wlFilter = "all";
-    state.activeEntryId = vault.entries.length > 0 ? Core.sortEntries(vault.entries)[0].id : null;
+
+    selectFirstVisibleEntry();
 
     dom.globalSearch.value = "";
     dom.gatePassphrase.value = "";
     dom.gateConfirm.value = "";
-    resetPasswordToggles(dom.gateScreen);
-    setAlert(dom.gateAlert, "");
+    Views.resetPasswordToggles(dom.gateScreen);
+    Views.setAlert(dom.gateAlert, "");
 
-    applyFormatting(vault.formatting);
-    updateSessionStatusText();
-    setSaveStatus("Saved", "saved");
+    Views.applyFormatting(dom, vault.formatting);
+    Views.updateSessionStatusText(dom, state);
+    Views.updateHiddenSecurityPanel(dom, state);
+    Views.setSaveStatus(dom, "Saved", "saved");
 
+    dom.bootScreen.classList.add("hidden");
     dom.gateScreen.classList.add("hidden");
     dom.appShell.classList.remove("hidden");
 
-    renderSidebarFilters();
-    renderEntryList();
-    renderWorkspace();
+    renderAllView();
   }
 
   async function lockVault() {
@@ -697,19 +420,19 @@
     dom.appShell.inert = true;
 
     try {
-      closeAllModals();
+      Views.closeAllModals(dom, state);
       await flushPendingSave();
 
-      // Clear sensitive cryptographic and document state from memory and DOM before async credential cleanup
+      // Scrub main and hidden cryptographic/document state before async credential cleanup
       scrubVaultMemoryAndDom();
-      applyFormatting(Core.DEFAULT_FORMATTING);
-      renderGate();
+      Views.applyFormatting(dom, Core.DEFAULT_FORMATTING);
+      Views.renderGate(dom, state, hasLocalVaultFiles());
 
       const clearRes = await clearSessionCredential();
       if (clearRes.ok) {
-        showToast("Vault locked and session credential cleared.");
+        Views.showToast(dom, "Vault locked and session credential cleared.");
       } else {
-        showToast("Vault locked (session credential clear failed: " + clearRes.error + ").");
+        Views.showToast(dom, "Vault locked (session credential clear failed: " + clearRes.error + ").");
       }
     } finally {
       dom.appShell.inert = false;
@@ -719,7 +442,15 @@
   }
 
   async function clearVaultData(origin) {
-    if (state.clearing || state.locking || state.closing || state.importingEnc || dom.modalConfirm.open) {
+    if (
+      state.clearing ||
+      state.locking ||
+      state.closing ||
+      state.importingEnc ||
+      state.importingShare ||
+      state.hiddenBusy ||
+      dom.modalConfirm.open
+    ) {
       return;
     }
 
@@ -731,9 +462,11 @@
 
     let confirmed = false;
     try {
-      confirmed = await openConfirm(
+      confirmed = await Views.openConfirm(
+        dom,
+        state,
         "Clear All Vault Data",
-        "Permanently delete all entries, local vault files (aeditimus.enc, aeditimus.enc.bak, aeditimus.enc.tmp), and the Windows session credential? There is 0% recovery unless you have an external backup.",
+        "Permanently delete all entries, Hidden Vault data, local vault files (aeditimus.enc, aeditimus.enc.bak, aeditimus.enc.tmp), and any stored session credential? There is 0% recovery unless you have an external backup.",
         "Clear Data"
       );
     } catch {
@@ -755,6 +488,7 @@
     }
 
     const hadDirtyBeforeClear = state.dirty;
+    const hadHiddenDirtyBeforeClear = state.hiddenDirty;
     state.clearing = true;
     dom.btnClearData.disabled = true;
     dom.btnGateClearData.disabled = true;
@@ -763,17 +497,16 @@
     dom.gateScreen.inert = true;
 
     try {
-      assertCoreIntegrity();
-      // Cancel any pending debounced save and clear dirty immediately so windowClose never rewrites during wipe
+      assertRuntimeIntegrity();
       if (state.saveTimer !== null) {
         clearTimeout(state.saveTimer);
         state.saveTimer = null;
       }
       state.dirty = false;
+      state.hiddenDirty = false;
 
-      closeAllModals();
+      Views.closeAllModals(dom, state);
 
-      // Serialize local file deletion through the persistence queue so no in-flight write recreates files
       const wipeRes = await persistence.enqueue(() => Core.clearVaultFiles());
 
       if (!wipeRes.ok) {
@@ -783,27 +516,26 @@
           : "Failed to verify vault deletion on disk.";
         if (state.unlocked) {
           state.dirty = hadDirtyBeforeClear;
-          setSaveStatus(state.dirty ? "Unsaved..." : "Saved", state.dirty ? "unsaved" : "saved");
+          state.hiddenDirty = hadHiddenDirtyBeforeClear;
+          Views.setSaveStatus(dom, state.dirty ? "Unsaved..." : "Saved", state.dirty ? "unsaved" : "saved");
         } else {
-          renderGate();
-          setAlert(dom.gateAlert, errMsg);
+          Views.renderGate(dom, state, hasLocalVaultFiles());
+          Views.setAlert(dom.gateAlert, errMsg);
         }
-        showToast(errMsg);
+        Views.showToast(dom, errMsg);
         return;
       }
 
-      // Disk wipe verified: scrub all in-memory state, keys, DOM inputs, print sheet, and disk flags
       scrubVaultMemoryAndDom();
       syncDiskState(null);
-      applyFormatting(Core.DEFAULT_FORMATTING);
-      renderGate();
+      Views.applyFormatting(dom, Core.DEFAULT_FORMATTING);
+      Views.renderGate(dom, state, false);
 
-      // Clear Windows session credential after transitioning to fresh Create Vault gate (non-blocking)
       const clearRes = await clearSessionCredential();
       if (clearRes.ok) {
-        showToast("Vault data permanently cleared.");
+        Views.showToast(dom, "Vault data permanently cleared.");
       } else {
-        showToast("Vault data cleared (session credential clear failed: " + clearRes.error + ").");
+        Views.showToast(dom, "Vault data cleared (session credential clear failed: " + clearRes.error + ").");
       }
     } catch (err) {
       const errMsg = Core.formatRuntimeError(err);
@@ -815,12 +547,13 @@
       }
       if (state.unlocked) {
         state.dirty = hadDirtyBeforeClear;
-        setSaveStatus(state.dirty ? "Unsaved..." : "Saved", state.dirty ? "unsaved" : "saved");
+        state.hiddenDirty = hadHiddenDirtyBeforeClear;
+        Views.setSaveStatus(dom, state.dirty ? "Unsaved..." : "Saved", state.dirty ? "unsaved" : "saved");
       } else {
-        renderGate();
-        setAlert(dom.gateAlert, errMsg);
+        Views.renderGate(dom, state, hasLocalVaultFiles());
+        Views.setAlert(dom.gateAlert, errMsg);
       }
-      showToast("Clear Data failed: " + errMsg);
+      Views.showToast(dom, "Clear Data failed: " + errMsg);
     } finally {
       dom.appShell.inert = false;
       dom.gateScreen.inert = false;
@@ -836,32 +569,35 @@
     if (state.clearing || state.locking || state.closing) {
       return;
     }
-    setAlert(dom.gateAlert, "");
-    resetPasswordToggles(dom.gateScreen);
+    Views.setAlert(dom.gateAlert, "");
+    Views.resetPasswordToggles(dom.gateScreen);
 
     const passphrase = dom.gatePassphrase.value;
     const confirm = dom.gateConfirm.value;
-    const rememberSession = dom.gateSessionRemember.checked;
+    const backendInfo = Core.getSessionBackendInfo();
+    const rememberSession = backendInfo.supported && dom.gateSessionRemember.checked;
 
     if (!passphrase) {
-      setAlert(dom.gateAlert, "Passphrase is required.");
+      Views.setAlert(dom.gateAlert, "Passphrase is required.");
       return;
     }
 
     dom.gateSubmit.disabled = true;
     try {
-      assertCoreIntegrity();
+      assertRuntimeIntegrity();
       if (state.gateMode === "create") {
         if (passphrase.length < 8) {
-          setAlert(dom.gateAlert, "Use at least 8 characters for your master passphrase.");
+          Views.setAlert(dom.gateAlert, "Use at least 8 characters for your master passphrase.");
           return;
         }
         if (passphrase !== confirm) {
-          setAlert(dom.gateAlert, "Passphrases do not match.");
+          Views.setAlert(dom.gateAlert, "Passphrases do not match.");
           return;
         }
         if (state.primaryRawError) {
-          const ok = await openConfirm(
+          const ok = await Views.openConfirm(
+            dom,
+            state,
             "Overwrite Unreadable Vault",
             "An unreadable aeditimus.enc file exists on disk. Creating a new vault will permanently overwrite it.",
             "Overwrite"
@@ -882,21 +618,21 @@
           iter: mat.iter,
           vaultFileExists: state.vaultFileExists,
           snapshotPrimaryToBak: false,
-          allowCopyFallback: state.vaultFileExists
+          allowCopyFallback: state.vaultFileExists,
+          syncHidden: false
         });
         enterVault(blank, mat.cryptoKey, mat.keyVerifierB64, mat.saltB64, mat.iter);
         if (rememberSession) {
           await persistSessionCredential(mat.saltB64, mat.iter, mat.sessionKeyB64);
         }
-        showToast("Encrypted vault created.");
+        Views.showToast(dom, "Encrypted vault created.");
         return;
       }
 
-      // Unlock primary or fallback .bak
       const targetEnv = state.primaryEnvelope || state.bakEnvelope;
       const usingBak = !state.primaryEnvelope && Boolean(state.bakEnvelope);
       if (!targetEnv) {
-        setAlert(dom.gateAlert, "No readable vault file found.");
+        Views.setAlert(dom.gateAlert, "No readable vault file found.");
         return;
       }
 
@@ -911,15 +647,14 @@
         );
         vault = await Core.decryptEnvelopeWithKey(targetEnv, mat.cryptoKey);
       } catch {
-        // If primary failed AES-GCM and .bak exists, prompt user about .bak
         if (!usingBak && state.bakEnvelope) {
           dom.btnGateRecoverBak.classList.remove("hidden");
-          setAlert(
+          Views.setAlert(
             dom.gateAlert,
             "Wrong passphrase, or aeditimus.enc is damaged. You can retry or recover from aeditimus.enc.bak below."
           );
         } else {
-          setAlert(dom.gateAlert, "Incorrect passphrase or corrupted vault data.");
+          Views.setAlert(dom.gateAlert, "Incorrect passphrase or corrupted vault data.");
         }
         return;
       }
@@ -932,9 +667,10 @@
           iter: mat.iter,
           vaultFileExists: state.vaultFileExists,
           snapshotPrimaryToBak: false,
-          allowCopyFallback: state.vaultFileExists
+          allowCopyFallback: state.vaultFileExists,
+          syncHidden: false
         });
-        showToast("Recovered vault from aeditimus.enc.bak and restored aeditimus.enc.");
+        Views.showToast(dom, "Recovered vault from aeditimus.enc.bak and restored aeditimus.enc.");
       }
 
       enterVault(vault, mat.cryptoKey, mat.keyVerifierB64, mat.saltB64, mat.iter);
@@ -942,13 +678,346 @@
         await persistSessionCredential(mat.saltB64, mat.iter, mat.sessionKeyB64);
       }
     } catch (err) {
-      setAlert(dom.gateAlert, err ? Core.formatRuntimeError(err) : "Unable to unlock vault.");
+      Views.setAlert(dom.gateAlert, err ? Core.formatRuntimeError(err) : "Unable to unlock vault.");
     } finally {
       dom.gateSubmit.disabled = false;
     }
   }
 
-  // === Cross-Drive Safe .enc Import Orchestration ===
+  // === Hidden Vault Cryptographic Auth & Lock Orchestration ===
+  async function verifyMainPassphrase(passphrase) {
+    const check = await Core.deriveKeyMaterial(
+      passphrase,
+      Core.base64ToBytes(state.saltB64),
+      state.iter
+    );
+    return Core.constantTimeEqualBase64(check.keyVerifierB64, state.keyVerifierB64);
+  }
+
+  async function handleHiddenAuthSubmit(event) {
+    event.preventDefault();
+    if (!state.unlocked || state.clearing || state.locking || state.closing || state.hiddenBusy) {
+      return;
+    }
+    Views.setAlert(dom.hiddenAuthAlert, "");
+    Views.resetPasswordToggles(dom.modalHiddenAuth);
+
+    const mode = state.hiddenAuthMode;
+    if (!mode) {
+      return;
+    }
+
+    state.hiddenBusy = true;
+    dom.hiddenAuthSubmit.disabled = true;
+    try {
+      assertRuntimeIntegrity();
+
+      if (mode === "setup") {
+        const lockMode = dom.hiddenLockMode.value === "main" ? "main" : "separate";
+        const pass = dom.hiddenPassphrase.value;
+        const confirm = dom.hiddenConfirm.value;
+        if (!pass) {
+          Views.setAlert(dom.hiddenAuthAlert, "Passphrase is required.");
+          return;
+        }
+
+        let nextKey;
+        let nextVerifier;
+        let nextSaltB64;
+        let nextIter;
+
+        if (lockMode === "main") {
+          const okMain = await verifyMainPassphrase(pass);
+          if (!okMain) {
+            Views.setAlert(dom.hiddenAuthAlert, "Master passphrase is incorrect.");
+            return;
+          }
+          nextKey = state.cryptoKey;
+          nextVerifier = state.keyVerifierB64;
+          nextSaltB64 = state.saltB64;
+          nextIter = state.iter;
+        } else {
+          if (pass.length < 8) {
+            Views.setAlert(dom.hiddenAuthAlert, "Use at least 8 characters for your Hidden Passphrase.");
+            return;
+          }
+          if (pass !== confirm) {
+            Views.setAlert(dom.hiddenAuthAlert, "Hidden passphrases do not match.");
+            return;
+          }
+          const salt = crypto.getRandomValues(new Uint8Array(16));
+          const mat = await Core.deriveKeyMaterial(pass, salt, Core.DEFAULT_KDF_ITER, {
+            isHidden: true
+          });
+          nextKey = mat.cryptoKey;
+          nextVerifier = mat.keyVerifierB64;
+          nextSaltB64 = mat.saltB64;
+          nextIter = mat.iter;
+        }
+
+        await flushPendingSave();
+        const envelope = await Core.encryptHiddenEnvelope([], nextKey, nextSaltB64, nextIter);
+        const nextVault = {
+          ...state.vault,
+          hidden: { mode: lockMode, envelope }
+        };
+
+        await commitVaultToDisk({
+          vault: nextVault,
+          syncHidden: false
+        });
+
+        state.vault.hidden = nextVault.hidden;
+        state.hiddenUnlocked = true;
+        state.hiddenCryptoKey = nextKey;
+        state.hiddenKeyVerifierB64 = nextVerifier;
+        state.hiddenSaltB64 = nextSaltB64;
+        state.hiddenIter = nextIter;
+        state.hiddenEntries = [];
+        state.hiddenDirty = false;
+        state.hiddenBinView = false;
+
+        dom.modalHiddenAuth.close();
+        switchViewMode("hidden");
+        Views.showToast(dom, "Hidden Vault enabled and unlocked.");
+        return;
+      }
+
+      if (mode === "unlock") {
+        if (!state.vault.hidden) {
+          Views.setAlert(dom.hiddenAuthAlert, "Hidden Vault is not enabled.");
+          return;
+        }
+        const pass = dom.hiddenPassphrase.value;
+        if (!pass) {
+          Views.setAlert(dom.hiddenAuthAlert, "Passphrase is required.");
+          return;
+        }
+
+        const hiddenEnv = state.vault.hidden.envelope;
+        let nextKey;
+        let nextVerifier;
+        let nextSaltB64;
+        let nextIter;
+        let decrypted;
+
+        if (state.vault.hidden.mode === "main") {
+          const okMain = await verifyMainPassphrase(pass);
+          if (!okMain) {
+            Views.setAlert(dom.hiddenAuthAlert, "Master passphrase is incorrect.");
+            return;
+          }
+          try {
+            decrypted = await Core.decryptHiddenEnvelope(hiddenEnv, state.cryptoKey);
+            nextKey = state.cryptoKey;
+            nextVerifier = state.keyVerifierB64;
+            nextSaltB64 = state.saltB64;
+            nextIter = state.iter;
+          } catch {
+            Views.setAlert(dom.hiddenAuthAlert, "Unable to decrypt Hidden Vault envelope.");
+            return;
+          }
+        } else {
+          try {
+            const mat = await Core.deriveKeyMaterial(
+              pass,
+              Core.base64ToBytes(hiddenEnv.salt),
+              hiddenEnv.iter,
+              { isHidden: true }
+            );
+            decrypted = await Core.decryptHiddenEnvelope(hiddenEnv, mat.cryptoKey);
+            nextKey = mat.cryptoKey;
+            nextVerifier = mat.keyVerifierB64;
+            nextSaltB64 = mat.saltB64;
+            nextIter = mat.iter;
+          } catch {
+            Views.setAlert(dom.hiddenAuthAlert, "Incorrect Hidden Passphrase or corrupted Hidden Vault.");
+            return;
+          }
+        }
+
+        state.hiddenUnlocked = true;
+        state.hiddenCryptoKey = nextKey;
+        state.hiddenKeyVerifierB64 = nextVerifier;
+        state.hiddenSaltB64 = nextSaltB64;
+        state.hiddenIter = nextIter;
+        state.hiddenEntries = decrypted.entries;
+        state.hiddenDirty = false;
+        state.hiddenBinView = false;
+
+        dom.modalHiddenAuth.close();
+        switchViewMode("hidden");
+        Views.showToast(dom, "Hidden Vault unlocked.");
+        return;
+      }
+
+      if (mode === "rotate") {
+        if (!state.vault.hidden) {
+          Views.setAlert(dom.hiddenAuthAlert, "Hidden Vault is not enabled.");
+          return;
+        }
+        const currentMode = state.vault.hidden.mode;
+        const nextLockMode = dom.hiddenLockMode.value === "main" ? "main" : "separate";
+        const currentPass = dom.hiddenCurrent.value;
+        const nextPass = dom.hiddenPassphrase.value;
+        const confirmPass = dom.hiddenConfirm.value;
+
+        if (currentMode === "main" && nextLockMode === "main") {
+          Views.setAlert(
+            dom.hiddenAuthAlert,
+            "Hidden Vault is already using Main Vault Passphrase mode. Rotate your Master Passphrase or switch to Separate Passphrase."
+          );
+          return;
+        }
+
+        if (!currentPass) {
+          Views.setAlert(dom.hiddenAuthAlert, "Current passphrase is required.");
+          return;
+        }
+
+        await flushPendingSave();
+
+        let currentEntries;
+        if (currentMode === "main") {
+          const okMain = await verifyMainPassphrase(currentPass);
+          if (!okMain) {
+            Views.setAlert(dom.hiddenAuthAlert, "Current master passphrase is incorrect.");
+            return;
+          }
+          if (state.hiddenUnlocked) {
+            currentEntries = state.hiddenEntries;
+          } else {
+            const dec = await Core.decryptHiddenEnvelope(state.vault.hidden.envelope, state.cryptoKey);
+            currentEntries = dec.entries;
+          }
+        } else {
+          try {
+            const checkMat = await Core.deriveKeyMaterial(
+              currentPass,
+              Core.base64ToBytes(state.vault.hidden.envelope.salt),
+              state.vault.hidden.envelope.iter,
+              { isHidden: true }
+            );
+            if (state.hiddenUnlocked) {
+              if (!Core.constantTimeEqualBase64(checkMat.keyVerifierB64, state.hiddenKeyVerifierB64)) {
+                Views.setAlert(dom.hiddenAuthAlert, "Current Hidden Passphrase is incorrect.");
+                return;
+              }
+              currentEntries = state.hiddenEntries;
+            } else {
+              const dec = await Core.decryptHiddenEnvelope(state.vault.hidden.envelope, checkMat.cryptoKey);
+              currentEntries = dec.entries;
+            }
+          } catch {
+            Views.setAlert(dom.hiddenAuthAlert, "Current Hidden Passphrase is incorrect.");
+            return;
+          }
+        }
+
+        let nextKey;
+        let nextVerifier;
+        let nextSaltB64;
+        let nextIter;
+
+        if (nextLockMode === "separate") {
+          if (nextPass.length < 8) {
+            Views.setAlert(dom.hiddenAuthAlert, "New Hidden Passphrase must be at least 8 characters.");
+            return;
+          }
+          if (nextPass !== confirmPass) {
+            Views.setAlert(dom.hiddenAuthAlert, "New Hidden Passphrases do not match.");
+            return;
+          }
+          const newSalt = crypto.getRandomValues(new Uint8Array(16));
+          const newMat = await Core.deriveKeyMaterial(nextPass, newSalt, Core.DEFAULT_KDF_ITER, {
+            isHidden: true
+          });
+          nextKey = newMat.cryptoKey;
+          nextVerifier = newMat.keyVerifierB64;
+          nextSaltB64 = newMat.saltB64;
+          nextIter = newMat.iter;
+        } else {
+          const okMain = await verifyMainPassphrase(nextPass);
+          if (!okMain) {
+            Views.setAlert(dom.hiddenAuthAlert, "Master passphrase is incorrect.");
+            return;
+          }
+          nextKey = state.cryptoKey;
+          nextVerifier = state.keyVerifierB64;
+          nextSaltB64 = state.saltB64;
+          nextIter = state.iter;
+        }
+
+        const nextEnvelope = await Core.encryptHiddenEnvelope(
+          currentEntries,
+          nextKey,
+          nextSaltB64,
+          nextIter
+        );
+        const nextVault = {
+          ...state.vault,
+          hidden: { mode: nextLockMode, envelope: nextEnvelope }
+        };
+
+        await commitVaultToDisk({
+          vault: nextVault,
+          syncHidden: false
+        });
+
+        state.vault.hidden = nextVault.hidden;
+        if (state.hiddenUnlocked) {
+          state.hiddenCryptoKey = nextKey;
+          state.hiddenKeyVerifierB64 = nextVerifier;
+          state.hiddenSaltB64 = nextSaltB64;
+          state.hiddenIter = nextIter;
+          state.hiddenDirty = false;
+        }
+
+        dom.modalHiddenAuth.close();
+        Views.updateHiddenSecurityPanel(dom, state);
+        Views.renderSidebarNav(dom, state);
+        Views.showToast(dom, "Hidden Vault security updated and re-encrypted.");
+      }
+    } catch (err) {
+      Views.setAlert(dom.hiddenAuthAlert, err ? Core.formatRuntimeError(err) : "Hidden Vault operation failed.");
+    } finally {
+      dom.hiddenAuthSubmit.disabled = false;
+      state.hiddenBusy = false;
+    }
+  }
+
+  async function lockHiddenVault() {
+    if (!state.hiddenUnlocked || state.hiddenBusy || state.locking || state.clearing || state.closing) {
+      return;
+    }
+    state.hiddenBusy = true;
+    dom.btnLockHidden.disabled = true;
+    dom.btnSecHiddenToggleLock.disabled = true;
+    try {
+      await flushPendingSave();
+      if (state.hiddenDirty) {
+        Views.showToast(dom, "Could not lock Hidden Vault because pending changes failed to save.");
+        return;
+      }
+      scrubHiddenMemory();
+      if (state.viewMode === "hidden") {
+        state.viewMode = "active";
+        state.searchQuery = "";
+        dom.globalSearch.value = "";
+        state.sidebarFilter = "all";
+        selectFirstVisibleEntry();
+      }
+      Views.updateHiddenSecurityPanel(dom, state);
+      renderAllView();
+      Views.showToast(dom, "Hidden Vault locked and cleared from memory.");
+    } finally {
+      dom.btnLockHidden.disabled = false;
+      dom.btnSecHiddenToggleLock.disabled = false;
+      state.hiddenBusy = false;
+    }
+  }
+
+  // === Cross-Drive Safe .enc Import & Backup Restore ===
   async function importEncFlow(errorTargetEl = null, triggerBtn = null) {
     if (state.importingEnc || state.clearing || state.locking || state.closing) {
       return;
@@ -958,21 +1027,24 @@
       triggerBtn.disabled = true;
     }
     if (errorTargetEl) {
-      setAlert(errorTargetEl, "");
+      Views.setAlert(errorTargetEl, "");
     }
 
     const reportError = (msg) => {
       if (errorTargetEl) {
-        setAlert(errorTargetEl, msg);
+        Views.setAlert(errorTargetEl, msg);
       } else {
-        showToast(msg);
+        Views.showToast(dom, msg);
       }
     };
 
     try {
-      let res = await Core.openEncFileContent(dom.fallbackFileInput, showToast);
+      assertRuntimeIntegrity();
+      let res = await Core.openEncFileContent(dom.fallbackFileInput, (notice) => Views.showToast(dom, notice));
       if (res.status === "needs-picker") {
-        const proceed = await openConfirm(
+        const proceed = await Views.openConfirm(
+          dom,
+          state,
           "Select Backup via File Picker",
           "The chosen path is outside Aeditimus's sandbox scope. Click Open File Picker to select the .enc backup.",
           "Open File Picker"
@@ -1002,7 +1074,7 @@
         reportError("Selected file is not a valid Aeditimus .enc backup.");
         return;
       }
-      openRestoreModal("enc", env);
+      Views.openRestoreModal(dom, state, "enc", env);
     } catch (err) {
       reportError(err ? Core.formatRuntimeError(err) : "Unable to import .enc backup.");
     } finally {
@@ -1013,72 +1085,39 @@
     }
   }
 
-  // === Restore Modal (.enc / Recovery Code / .bak) ===
-  function openRestoreModal(mode, preloadedEnvelope = null) {
-    if (state.clearing || state.locking || state.closing) {
-      return;
-    }
-    scrubRestoreModalInputs();
-    state.restoreContext = { mode, envelope: preloadedEnvelope };
-
-    if (mode === "code") {
-      dom.restoreTitle.textContent = "Restore from Recovery Code";
-      dom.restoreDesc.textContent = "Paste an AED1: Recovery Code and enter the passphrase that encrypted it.";
-      dom.restoreCodeWrap.classList.remove("hidden");
-      dom.restoreCodeInput.required = true;
-    } else if (mode === "bak") {
-      dom.restoreTitle.textContent = "Recover from Snapshot (aeditimus.enc.bak)";
-      dom.restoreDesc.textContent = "Enter the passphrase for aeditimus.enc.bak. Decrypted data will replace the current vault.";
-      dom.restoreCodeWrap.classList.add("hidden");
-      dom.restoreCodeInput.required = false;
-    } else {
-      dom.restoreTitle.textContent = "Import Encrypted Backup (.enc)";
-      dom.restoreDesc.textContent =
-        "Enter the passphrase that encrypted this .enc backup (may differ from your current vault passphrase).";
-      dom.restoreCodeWrap.classList.add("hidden");
-      dom.restoreCodeInput.required = false;
-    }
-
-    dom.modalRestore.showModal();
-    if (mode === "code") {
-      dom.restoreCodeInput.focus();
-    } else {
-      dom.restorePassphrase.focus();
-    }
-  }
-
   async function handleRestoreSubmit(event) {
     event.preventDefault();
     if (state.clearing || state.locking || state.closing) {
       return;
     }
-    setAlert(dom.restoreAlert, "");
-    resetPasswordToggles(dom.modalRestore);
+    Views.setAlert(dom.restoreAlert, "");
+    Views.resetPasswordToggles(dom.modalRestore);
     if (!state.restoreContext) {
       return;
     }
 
     const passphrase = dom.restorePassphrase.value;
     if (!passphrase) {
-      setAlert(dom.restoreAlert, "Backup passphrase is required.");
+      Views.setAlert(dom.restoreAlert, "Backup passphrase is required.");
       return;
     }
 
     dom.restoreSubmit.disabled = true;
     try {
-      assertCoreIntegrity();
+      assertRuntimeIntegrity();
       const mode = state.restoreContext.mode;
       let envelope = state.restoreContext.envelope;
       if (mode === "code") {
         envelope = await Core.decodeRecoveryCode(dom.restoreCodeInput.value);
       }
       if (!Core.isValidEnvelope(envelope)) {
-        setAlert(dom.restoreAlert, "Backup envelope is invalid.");
+        Views.setAlert(dom.restoreAlert, "Backup envelope is invalid.");
         return;
       }
 
       const keepActiveKey = state.unlocked && Boolean(state.cryptoKey);
-      const wantSessionSecret = !keepActiveKey && dom.gateSessionRemember.checked;
+      const backendInfo = Core.getSessionBackendInfo();
+      const wantSessionSecret = !keepActiveKey && backendInfo.supported && dom.gateSessionRemember.checked;
       const mat = await Core.deriveKeyMaterial(
         passphrase,
         Core.base64ToBytes(envelope.salt),
@@ -1090,7 +1129,7 @@
       try {
         restoredVault = await Core.decryptEnvelopeWithKey(envelope, mat.cryptoKey);
       } catch {
-        setAlert(dom.restoreAlert, "Decryption failed. Check the backup passphrase or integrity.");
+        Views.setAlert(dom.restoreAlert, "Decryption failed. Check the backup passphrase or integrity.");
         return;
       }
 
@@ -1102,6 +1141,25 @@
       const nextVerifier = keepActiveKey ? state.keyVerifierB64 : mat.keyVerifierB64;
       const nextSalt = keepActiveKey ? state.saltB64 : mat.saltB64;
       const nextIter = keepActiveKey ? state.iter : mat.iter;
+
+      // Keep mode:"main" Hidden Vault synchronized with active master key during unlocked backup restores
+      if (keepActiveKey && restoredVault.hidden && restoredVault.hidden.mode === "main") {
+        const hiddenPayload = await Core.decryptHiddenEnvelope(restoredVault.hidden.envelope, mat.cryptoKey);
+        const rewrappedHidden = await Core.encryptHiddenEnvelope(
+          hiddenPayload.entries,
+          nextKey,
+          nextSalt,
+          nextIter
+        );
+        restoredVault = {
+          ...restoredVault,
+          hidden: {
+            mode: "main",
+            envelope: rewrappedHidden
+          }
+        };
+      }
+
       const snapshotHealthyPrimary =
         mode !== "bak" && state.vaultFileExists && Boolean(state.primaryEnvelope) && !state.primaryRawError;
 
@@ -1112,7 +1170,8 @@
         iter: nextIter,
         vaultFileExists: state.vaultFileExists,
         snapshotPrimaryToBak: snapshotHealthyPrimary,
-        allowCopyFallback: state.vaultFileExists
+        allowCopyFallback: state.vaultFileExists,
+        syncHidden: false
       });
 
       dom.modalRestore.close();
@@ -1121,37 +1180,37 @@
       if (wantSessionSecret) {
         await persistSessionCredential(nextSalt, nextIter, mat.sessionKeyB64);
       }
-      showToast("Backup decrypted, validated, and saved to aeditimus.enc.");
+      Views.showToast(dom, "Backup decrypted, validated, and saved to aeditimus.enc.");
     } catch (err) {
-      setAlert(dom.restoreAlert, err ? Core.formatRuntimeError(err) : "Restore failed.");
+      Views.setAlert(dom.restoreAlert, err ? Core.formatRuntimeError(err) : "Restore failed.");
     } finally {
       dom.restoreSubmit.disabled = false;
     }
   }
 
-  // === Atomic Passphrase Rotation ===
+  // === Atomic Master Passphrase Rotation ===
   async function handleRotatePassphrase(event) {
     event.preventDefault();
-    if (!state.unlocked || state.clearing || state.locking || state.closing) {
+    if (!state.unlocked || state.clearing || state.locking || state.closing || state.hiddenBusy) {
       return;
     }
-    setAlert(dom.secAlert, "");
-    resetPasswordToggles(dom.modalSecurity);
+    Views.setAlert(dom.secAlert, "");
+    Views.resetPasswordToggles(dom.modalSettings);
 
     const current = dom.secCurrent.value;
     const nextPass = dom.secNew.value;
     const confirmPass = dom.secConfirm.value;
 
     if (!current || !nextPass) {
-      setAlert(dom.secAlert, "All fields are required.");
+      Views.setAlert(dom.secAlert, "All fields are required.");
       return;
     }
     if (nextPass.length < 8) {
-      setAlert(dom.secAlert, "New passphrase must be at least 8 characters.");
+      Views.setAlert(dom.secAlert, "New passphrase must be at least 8 characters.");
       return;
     }
     if (nextPass !== confirmPass) {
-      setAlert(dom.secAlert, "New passphrases do not match.");
+      Views.setAlert(dom.secAlert, "New passphrases do not match.");
       return;
     }
 
@@ -1159,64 +1218,396 @@
     dom.btnClearSessionCred.disabled = true;
     dom.btnClearData.disabled = true;
     try {
-      assertCoreIntegrity();
-      const check = await Core.deriveKeyMaterial(
-        current,
-        Core.base64ToBytes(state.saltB64),
-        state.iter
-      );
-      if (!Core.constantTimeEqualBase64(check.keyVerifierB64, state.keyVerifierB64)) {
-        setAlert(dom.secAlert, "Current passphrase is incorrect.");
+      assertRuntimeIntegrity();
+      const okCurrent = await verifyMainPassphrase(current);
+      if (!okCurrent) {
+        Views.setAlert(dom.secAlert, "Current passphrase is incorrect.");
         return;
       }
 
       await flushPendingSave();
 
-      // Derive replacement key material with a fresh 16-byte salt
       const newSalt = crypto.getRandomValues(new Uint8Array(16));
-      const refreshSession = state.sessionSaved;
+      const refreshSession = state.sessionSaved && Core.getSessionBackendInfo().supported;
       const newMat = await Core.deriveKeyMaterial(nextPass, newSalt, Core.DEFAULT_KDF_ITER, {
         includeSessionSecret: refreshSession
       });
 
-      // Persist re-encrypted vault to disk first; state mutates only after disk commit succeeds
+      // Re-wrap mode:"main" Hidden Vault envelope atomically with the new master key
+      let nextVault = state.vault;
+      let rewrappedMainHidden = null;
+      if (state.vault.hidden && state.vault.hidden.mode === "main") {
+        let hiddenEntriesToWrap;
+        if (state.hiddenUnlocked) {
+          hiddenEntriesToWrap = state.hiddenEntries;
+        } else {
+          const dec = await Core.decryptHiddenEnvelope(state.vault.hidden.envelope, state.cryptoKey);
+          hiddenEntriesToWrap = dec.entries;
+        }
+        rewrappedMainHidden = await Core.encryptHiddenEnvelope(
+          hiddenEntriesToWrap,
+          newMat.cryptoKey,
+          newMat.saltB64,
+          newMat.iter
+        );
+        nextVault = {
+          ...state.vault,
+          hidden: {
+            mode: "main",
+            envelope: rewrappedMainHidden
+          }
+        };
+      }
+
+      // Persist re-encrypted vault to disk first; mutate volatile keys only after disk commit succeeds
       await commitVaultToDisk({
-        vault: state.vault,
+        vault: nextVault,
         cryptoKey: newMat.cryptoKey,
         saltB64: newMat.saltB64,
         iter: newMat.iter,
         vaultFileExists: state.vaultFileExists,
         snapshotPrimaryToBak: state.vaultFileExists && Boolean(state.primaryEnvelope) && !state.primaryRawError,
-        allowCopyFallback: state.vaultFileExists
+        allowCopyFallback: state.vaultFileExists,
+        syncHidden: false
       });
 
       state.cryptoKey = newMat.cryptoKey;
       state.keyVerifierB64 = newMat.keyVerifierB64;
       state.saltB64 = newMat.saltB64;
       state.iter = newMat.iter;
+      if (rewrappedMainHidden && state.vault.hidden) {
+        state.vault.hidden = {
+          mode: "main",
+          envelope: rewrappedMainHidden
+        };
+        if (state.hiddenUnlocked) {
+          state.hiddenCryptoKey = newMat.cryptoKey;
+          state.hiddenKeyVerifierB64 = newMat.keyVerifierB64;
+          state.hiddenSaltB64 = newMat.saltB64;
+          state.hiddenIter = newMat.iter;
+          state.hiddenDirty = false;
+        }
+      }
 
       if (refreshSession) {
         await persistSessionCredential(newMat.saltB64, newMat.iter, newMat.sessionKeyB64);
       }
 
-      dom.modalSecurity.close();
-      showToast("Passphrase rotated and vault re-encrypted.");
+      dom.modalSettings.close();
+      Views.showToast(dom, "Master passphrase rotated and vault re-encrypted.");
     } catch (err) {
-      setAlert(dom.secAlert, err ? Core.formatRuntimeError(err) : "Passphrase rotation failed.");
+      Views.setAlert(dom.secAlert, err ? Core.formatRuntimeError(err) : "Passphrase rotation failed.");
     } finally {
       dom.secSubmit.disabled = false;
-      dom.btnClearSessionCred.disabled = false;
+      dom.btnClearSessionCred.disabled = !Core.getSessionBackendInfo().supported;
       dom.btnClearData.disabled = false;
     }
   }
 
-  // === Entry CRUD ===
-  function getActiveEntry() {
-    return state.vault.entries.find((e) => e.id === state.activeEntryId) || null;
+  // === Dual Share & Export (.aedit Encrypted Shares + Scoped Read-Only Copies) ===
+  async function importShareFlow(triggerBtn = null) {
+    if (!state.unlocked || state.importingShare || state.clearing || state.locking || state.closing) {
+      return;
+    }
+    state.importingShare = true;
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+    }
+    try {
+      assertRuntimeIntegrity();
+      let res = await Core.openShareFileContent(dom.fallbackFileInput, (notice) => Views.showToast(dom, notice));
+      if (res.status === "needs-picker") {
+        const proceed = await Views.openConfirm(
+          dom,
+          state,
+          "Select .aedit Share via File Picker",
+          "The chosen path is outside Aeditimus's sandbox scope. Click Open File Picker to select the .aedit share file.",
+          "Open File Picker"
+        );
+        if (!proceed) {
+          return;
+        }
+        res = await Core.pickShareFileViaInput(dom.fallbackFileInput);
+      }
+
+      if (res.status === "cancelled") {
+        return;
+      }
+      if (res.status === "needs-gesture") {
+        Views.showToast(dom, "Browser blocked the fallback file picker. Click Import again to retry.");
+        return;
+      }
+      if (res.status !== "ok" || !res.file) {
+        Views.showToast(
+          dom,
+          res.error ? Core.formatRuntimeError(res.error) : "Unable to read the selected .aedit share file."
+        );
+        return;
+      }
+
+      // Validate opaque AEDS1: share envelope structure before prompting for Share Passphrase
+      await Core.parseShareEnvelope(res.file.content);
+      Views.openShareModal(dom, state, "import", res.file.content);
+    } catch (err) {
+      Views.showToast(dom, err ? Core.formatRuntimeError(err) : "Selected file is not a valid .aedit share.");
+    } finally {
+      state.importingShare = false;
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+      }
+    }
   }
 
+  async function handleShareCryptoSubmit(event) {
+    event.preventDefault();
+    if (!state.unlocked || state.clearing || state.locking || state.closing || !state.shareContext) {
+      return;
+    }
+    Views.setAlert(dom.shareCryptoAlert, "");
+    Views.resetPasswordToggles(dom.modalShareCrypto);
+
+    const mode = state.shareContext.mode;
+    const pass = dom.sharePassphrase.value;
+    const confirm = dom.shareConfirm.value;
+
+    if (!pass) {
+      Views.setAlert(dom.shareCryptoAlert, "Share passphrase is required.");
+      return;
+    }
+
+    dom.shareCryptoSubmit.disabled = true;
+    try {
+      assertRuntimeIntegrity();
+
+      if (mode === "export-fixed" || mode === "export-select") {
+        if (pass.length < 8) {
+          Views.setAlert(dom.shareCryptoAlert, "Share passphrase must be at least 8 characters.");
+          return;
+        }
+        if (pass !== confirm) {
+          Views.setAlert(dom.shareCryptoAlert, "Share passphrases do not match.");
+          return;
+        }
+
+        let selectedEntries = [];
+        if (mode === "export-fixed") {
+          selectedEntries = state.shareContext.payload || [];
+        } else {
+          const allEntries = state.shareContext.payload || [];
+          const pickedIds = new Set();
+          dom.shareSelectList.querySelectorAll('input[type="checkbox"]:checked').forEach((cb) => {
+            pickedIds.add(cb.value);
+          });
+          selectedEntries = allEntries.filter((e) => pickedIds.has(e.id));
+        }
+
+        if (selectedEntries.length === 0) {
+          Views.setAlert(dom.shareCryptoAlert, "Select at least one active entry to export.");
+          return;
+        }
+
+        const sharePayload = await Core.buildSharePayload(selectedEntries, pass);
+        const filename = Core.buildShareFilename(selectedEntries);
+        const res = await Core.saveExportFile(
+          "Export Encrypted Share (.aedit)",
+          filename,
+          ["aedit"],
+          "text/plain;charset=utf-8",
+          sharePayload
+        );
+        if (res.ok) {
+          dom.modalShareCrypto.close();
+          if (res.message) {
+            Views.showToast(dom, res.message);
+          }
+        }
+        return;
+      }
+
+      if (mode === "import") {
+        const shareText = state.shareContext.payload;
+        const intoHidden = Views.isHiddenActiveMode(state);
+        const targetPool = intoHidden ? state.hiddenEntries : state.vault.entries;
+        const existingIds = targetPool.map((e) => e.id);
+
+        let decoded;
+        try {
+          decoded = await Core.decodeSharePayload(shareText, pass, existingIds);
+        } catch {
+          Views.setAlert(
+            dom.shareCryptoAlert,
+            "Decryption failed. Check the Share Passphrase or verify the .aedit file."
+          );
+          return;
+        }
+
+        await flushPendingSave();
+
+        // Snapshot mutable state before merge so a failed disk commit rolls back atomically
+        const prevHiddenEntries = state.hiddenEntries;
+        const prevMainEntries = state.vault.entries;
+        const prevHiddenDirty = state.hiddenDirty;
+        const prevHiddenBinView = state.hiddenBinView;
+        const prevViewMode = state.viewMode;
+        const prevSidebarFilter = state.sidebarFilter;
+        const prevSearchQuery = state.searchQuery;
+        const prevActiveEntryId = state.activeEntryId;
+
+        if (intoHidden) {
+          state.hiddenEntries = [...decoded.entries, ...prevHiddenEntries];
+          state.hiddenDirty = true;
+          state.hiddenBinView = false;
+        } else {
+          state.vault.entries = [...decoded.entries, ...prevMainEntries];
+          state.viewMode = "active";
+        }
+
+        state.sidebarFilter = "all";
+        state.searchQuery = "";
+        dom.globalSearch.value = "";
+        state.activeEntryId = decoded.entries[0].id;
+
+        try {
+          await commitVaultToDisk();
+        } catch (commitErr) {
+          state.hiddenEntries = prevHiddenEntries;
+          state.vault.entries = prevMainEntries;
+          state.hiddenDirty = prevHiddenDirty;
+          state.hiddenBinView = prevHiddenBinView;
+          state.viewMode = prevViewMode;
+          state.sidebarFilter = prevSidebarFilter;
+          state.searchQuery = prevSearchQuery;
+          dom.globalSearch.value = prevSearchQuery;
+          state.activeEntryId = prevActiveEntryId;
+          Views.setSaveStatus(dom, "Save Error", "error");
+          throw commitErr;
+        }
+
+        dom.modalShareCrypto.close();
+        renderAllView();
+        const count = decoded.entries.length;
+        const targetLabel = intoHidden ? "Hidden Vault" : "Vault";
+        Views.showToast(
+          dom,
+          "Imported " + count + " " + (count === 1 ? "entry" : "entries") + " into " + targetLabel + "."
+        );
+      }
+    } catch (err) {
+      Views.setAlert(dom.shareCryptoAlert, err ? Core.formatRuntimeError(err) : "Share operation failed.");
+    } finally {
+      dom.shareCryptoSubmit.disabled = false;
+    }
+  }
+
+  function resolveSettingsReadOnlyEntries() {
+    const scope = dom.exportRoScope.value;
+    if (scope === "current") {
+      if (state.viewMode !== "active") {
+        Views.showToast(dom, "Switch to an active Main Vault entry to export the current entry as read-only.");
+        return null;
+      }
+      const current = Views.getActiveEntry(state);
+      if (!current || current.deletedAt) {
+        Views.showToast(dom, "Select an active Main Vault entry first.");
+        return null;
+      }
+      return [current];
+    }
+    const activeMain = Core.filterActiveEntries(state.vault.entries);
+    if (activeMain.length === 0) {
+      Views.showToast(dom, "No active Main Vault entries to export.");
+      return null;
+    }
+    return activeMain;
+  }
+
+  async function runReadOnlyExport(format, entries, triggerBtn = null) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      Views.showToast(dom, "No active entries to export.");
+      return;
+    }
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+    }
+    try {
+      if (format === "pdf") {
+        if (dom.modalSettings.open) {
+          dom.modalSettings.close();
+        }
+        if (dom.modalShareCrypto.open) {
+          dom.modalShareCrypto.close();
+        }
+        Views.printEntries(dom, Core.sortEntries(entries));
+        return;
+      }
+      const stamp = Core.dateStamp();
+      const suffix = entries.length === 1 ? "-entry" : "";
+      let res;
+      if (format === "html") {
+        res = await Core.saveExportFile(
+          "Export Offline HTML",
+          "aeditimus" + suffix + "-" + stamp + ".html",
+          ["html"],
+          "text/html;charset=utf-8",
+          Core.buildStaticOfflineHtml(entries)
+        );
+      } else if (format === "md") {
+        res = await Core.saveExportFile(
+          "Export Markdown",
+          "aeditimus" + suffix + "-" + stamp + ".md",
+          ["md"],
+          "text/markdown;charset=utf-8",
+          Core.buildMarkdownExport(entries)
+        );
+      } else {
+        res = await Core.saveExportFile(
+          "Export Plain Text",
+          "aeditimus" + suffix + "-" + stamp + ".txt",
+          ["txt"],
+          "text/plain;charset=utf-8",
+          Core.buildPlainTextExport(entries)
+        );
+      }
+      if (res && res.ok && res.message) {
+        Views.showToast(dom, res.message);
+      }
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+      }
+    }
+  }
+
+  async function runQuickReadOnlyExport(format, triggerBtn = null) {
+    const entry = state.shareContext && state.shareContext.payload;
+    if (!entry || entry.deletedAt) {
+      return;
+    }
+    if (Views.isHiddenActiveMode(state)) {
+      const ok = await Views.openConfirm(
+        dom,
+        state,
+        "Export Unencrypted Hidden Entry",
+        "This entry belongs to your Hidden Vault. Exporting an unencrypted read-only copy writes plaintext outside Aeditimus. Continue?",
+        "Export Unencrypted"
+      );
+      if (!ok) {
+        return;
+      }
+    }
+    await runReadOnlyExport(format, [entry], triggerBtn);
+  }
+
+  // === Entry CRUD, Move to Bin, Restore, Delete Permanently, Empty Bin & Relocate ===
   function createEntry(type) {
-    if (!Core.VALID_TYPES.has(type) || !state.unlocked || state.clearing || state.locking || state.closing) {
+    if (
+      !Core.VALID_TYPES.has(type) ||
+      !state.unlocked ||
+      Views.isCurrentViewBin(state) ||
+      state.clearing ||
+      state.locking ||
+      state.closing
+    ) {
       return;
     }
     const stamp = Core.nowIso();
@@ -1225,6 +1616,7 @@
       type,
       title: "",
       pinned: false,
+      deletedAt: null,
       createdAt: stamp,
       updatedAt: stamp
     };
@@ -1241,435 +1633,194 @@
       entry.signoff = "";
     }
 
-    state.vault.entries.unshift(entry);
+    const pool = Views.getCurrentPool(state);
+    pool.unshift(entry);
     state.activeEntryId = entry.id;
     state.wlFilter = "all";
     if (state.sidebarFilter !== "all" && state.sidebarFilter !== type) {
       state.sidebarFilter = "all";
-      renderSidebarFilters();
     }
 
-    scheduleSave();
-    renderEntryList();
-    renderWorkspace();
+    scheduleSave(Views.isHiddenActiveMode(state));
+    renderAllView();
     dom.entryTitleInput.focus();
   }
 
-  async function deleteActiveEntry() {
-    const entry = getActiveEntry();
-    if (!entry || state.clearing || state.locking || state.closing) {
+  function moveActiveEntryToBin() {
+    const entry = Views.getActiveEntry(state);
+    if (!entry || entry.deletedAt || state.clearing || state.locking || state.closing) {
+      return;
+    }
+    entry.deletedAt = Core.nowIso();
+    entry.pinned = false;
+    entry.updatedAt = Core.nowIso();
+
+    selectFirstVisibleEntry();
+    scheduleSave(Views.isHiddenActiveMode(state));
+    renderAllView();
+    Views.showToast(dom, Views.isHiddenActiveMode(state) ? "Moved to Hidden Bin." : "Moved to Bin.");
+  }
+
+  function restoreActiveEntry() {
+    const entry = Views.getActiveEntry(state);
+    if (!entry || !entry.deletedAt || state.clearing || state.locking || state.closing) {
+      return;
+    }
+    entry.deletedAt = null;
+    entry.updatedAt = Core.nowIso();
+
+    selectFirstVisibleEntry();
+    scheduleSave(Views.isHiddenActiveMode(state));
+    renderAllView();
+    Views.showToast(
+      dom,
+      Views.isHiddenActiveMode(state) ? "Entry restored to Hidden Vault." : "Entry restored to Vault."
+    );
+  }
+
+  async function deleteActiveEntryPermanently() {
+    const entry = Views.getActiveEntry(state);
+    if (!entry || !entry.deletedAt || state.clearing || state.locking || state.closing) {
       return;
     }
     const name = entry.title.trim() || "Untitled " + Core.TYPE_LABELS[entry.type];
-    const ok = await openConfirm("Delete Entry", 'Permanently delete "' + name + '"?', "Delete");
+    const ok = await Views.openConfirm(
+      dom,
+      state,
+      "Delete Entry Permanently",
+      'Permanently delete "' + name + '"? This cannot be undone.',
+      "Delete Permanently"
+    );
     if (!ok) {
       return;
     }
 
-    state.vault.entries = state.vault.entries.filter((e) => e.id !== entry.id);
-    const remaining = Core.sortEntries(state.vault.entries);
-    state.activeEntryId = remaining.length > 0 ? remaining[0].id : null;
-    scheduleSave();
-    renderEntryList();
-    renderWorkspace();
-    showToast("Entry deleted.");
+    const nextPool = Views.getCurrentPool(state).filter((e) => e.id !== entry.id);
+    setCurrentPool(nextPool);
+    selectFirstVisibleEntry();
+    scheduleSave(Views.isHiddenActiveMode(state));
+    renderAllView();
+    Views.showToast(dom, "Entry permanently deleted.");
+  }
+
+  async function emptyCurrentBin() {
+    if (!Views.isCurrentViewBin(state) || state.clearing || state.locking || state.closing) {
+      return;
+    }
+    const binned = Views.getCurrentPool(state).filter((e) => Boolean(e.deletedAt));
+    if (binned.length === 0) {
+      return;
+    }
+    const binName = Views.isHiddenActiveMode(state) ? "Hidden Bin" : "Vault Bin";
+    const ok = await Views.openConfirm(
+      dom,
+      state,
+      "Empty " + binName,
+      "Permanently delete all " + binned.length + " " + (binned.length === 1 ? "entry" : "entries") +
+        " in " + binName + "? This cannot be undone.",
+      "Empty Bin"
+    );
+    if (!ok) {
+      return;
+    }
+
+    const nextPool = Views.getCurrentPool(state).filter((e) => !e.deletedAt);
+    setCurrentPool(nextPool);
+    state.activeEntryId = null;
+    scheduleSave(Views.isHiddenActiveMode(state));
+    renderAllView();
+    Views.showToast(dom, binName + " emptied.");
+  }
+
+  function moveActiveEntryBetweenVaults() {
+    const entry = Views.getActiveEntry(state);
+    if (!entry || entry.deletedAt || !state.hiddenUnlocked || state.clearing || state.locking || state.closing) {
+      return;
+    }
+
+    if (Views.isHiddenActiveMode(state)) {
+      state.hiddenEntries = state.hiddenEntries.filter((e) => e.id !== entry.id);
+      entry.updatedAt = Core.nowIso();
+      state.vault.entries.unshift(entry);
+      selectFirstVisibleEntry();
+      scheduleSave(true);
+      renderAllView();
+      Views.showToast(dom, "Moved entry to Main Vault.");
+    } else {
+      state.vault.entries = state.vault.entries.filter((e) => e.id !== entry.id);
+      entry.updatedAt = Core.nowIso();
+      state.hiddenEntries.unshift(entry);
+      selectFirstVisibleEntry();
+      scheduleSave(true);
+      renderAllView();
+      Views.showToast(dom, "Moved entry to Hidden Vault.");
+    }
   }
 
   function touchEntry(entry) {
     entry.updatedAt = Core.nowIso();
-    scheduleSave();
-    renderEntryList();
+    scheduleSave(Views.isHiddenActiveMode(state));
+    Views.renderEntryList(dom, state, handleSelectEntry);
   }
 
-  // === Rendering: Sidebar ===
-  function renderSidebarFilters() {
-    const filterBtns = dom.typeFilters.querySelectorAll(".tab-btn");
-    filterBtns.forEach((btn) => {
-      const active = btn.dataset.filter === state.sidebarFilter;
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-pressed", active ? "true" : "false");
-    });
-  }
-
-  function renderEntryList() {
-    dom.entryList.replaceChildren();
-    const filtered = Core.sortEntries(
-      state.vault.entries.filter((e) => {
-        if (state.sidebarFilter !== "all" && e.type !== state.sidebarFilter) {
-          return false;
-        }
-        return Core.entryMatchesSearch(e, state.searchQuery);
-      })
-    );
-
-    if (filtered.length === 0) {
-      const li = document.createElement("li");
-      li.className = "muted empty-hint meta-text";
-      li.textContent = state.vault.entries.length === 0 ? "No entries yet." : "No matches.";
-      dom.entryList.appendChild(li);
+  // === Section / View Switching ===
+  function switchViewMode(nextMode) {
+    if (!state.unlocked || state.clearing || state.locking || state.closing) {
       return;
     }
-
-    for (const entry of filtered) {
-      const li = document.createElement("li");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "entry-item-btn";
-      btn.dataset.entryType = entry.type;
-      if (entry.id === state.activeEntryId) {
-        btn.classList.add("is-active");
-        btn.setAttribute("aria-current", "true");
+    if (nextMode === "hidden") {
+      if (!state.vault.hidden) {
+        Views.openHiddenAuthModal(dom, state, "setup");
+        return;
       }
-
-      const top = document.createElement("div");
-      top.className = "entry-item-top";
-
-      const titleSpan = document.createElement("span");
-      titleSpan.className = "entry-item-title";
-      titleSpan.textContent = entry.title.trim() || "Untitled " + Core.TYPE_LABELS[entry.type];
-      top.appendChild(titleSpan);
-
-      if (entry.pinned) {
-        const pin = document.createElement("span");
-        pin.className = "pin-mark";
-        pin.textContent = "Pinned";
-        top.appendChild(pin);
+      if (!state.hiddenUnlocked) {
+        Views.openHiddenAuthModal(dom, state, "unlock");
+        return;
       }
-
-      const meta = document.createElement("div");
-      meta.className = "entry-item-meta tabular-nums";
-      meta.textContent = Core.summarizeEntryMeta(entry);
-
-      btn.appendChild(top);
-      btn.appendChild(meta);
-      btn.addEventListener("click", () => {
-        state.activeEntryId = entry.id;
-        state.wlFilter = "all";
-        dom.wlBulkPanel.classList.add("hidden");
-        renderEntryList();
-        renderWorkspace();
-      });
-
-      li.appendChild(btn);
-      dom.entryList.appendChild(li);
+      state.viewMode = "hidden";
+      state.hiddenBinView = false;
+    } else if (nextMode === "bin") {
+      state.viewMode = "bin";
+    } else {
+      state.viewMode = "active";
     }
+
+    state.sidebarFilter = "all";
+    state.searchQuery = "";
+    state.wlFilter = "all";
+    dom.globalSearch.value = "";
+    dom.wlBulkPanel.classList.add("hidden");
+    selectFirstVisibleEntry();
+    renderAllView();
   }
 
-  // === Rendering: Active Workspace ===
-  function renderWorkspace() {
-    const entry = getActiveEntry();
-    if (!entry) {
-      dom.emptyState.classList.remove("hidden");
-      dom.entryEditor.classList.add("hidden");
+  function toggleHiddenBinView() {
+    if (!Views.isHiddenActiveMode(state) || state.clearing || state.locking || state.closing) {
       return;
     }
-
-    dom.emptyState.classList.add("hidden");
-    dom.entryEditor.classList.remove("hidden");
-
-    dom.entryTypeBadge.textContent = Core.TYPE_LABELS[entry.type];
-    dom.entryTypeBadge.dataset.entryType = entry.type;
-    dom.entryTitleInput.value = entry.title;
-    dom.btnTogglePin.textContent = entry.pinned ? "Unpin" : "Pin";
-    dom.btnTogglePin.setAttribute("aria-pressed", entry.pinned ? "true" : "false");
-
-    dom.viewWatchlist.classList.toggle("hidden", entry.type !== "watchlist");
-    dom.viewChecklist.classList.toggle("hidden", entry.type !== "checklist");
-    dom.viewNote.classList.toggle("hidden", entry.type !== "note");
-    dom.viewLetter.classList.toggle("hidden", entry.type !== "letter");
-
-    if (entry.type === "watchlist") {
-      renderWatchlist(entry);
-    } else if (entry.type === "checklist") {
-      renderChecklist(entry);
-    } else if (entry.type === "note") {
-      renderNote(entry);
-    } else if (entry.type === "letter") {
-      renderLetter(entry);
-    }
-  }
-
-  // --- 1. Watchlist ---
-  function renderWatchlist(entry) {
-    const segBtns = dom.wlFilterBar.querySelectorAll(".seg-btn");
-    segBtns.forEach((b) => {
-      const active = b.dataset.wlFilter === state.wlFilter;
-      b.classList.toggle("is-active", active);
-      b.setAttribute("aria-pressed", active ? "true" : "false");
-    });
-
-    const total = entry.items.length;
-    const watchedCount = entry.items.filter((i) => i.watched).length;
-    const pendingCount = total - watchedCount;
-    dom.wlStats.textContent =
-      pendingCount + " pending \u00b7 " + watchedCount + " watched \u00b7 " + total + " total";
-
-    const rows = entry.items.filter((item) => {
-      if (state.wlFilter === "pending") {
-        return !item.watched;
-      }
-      if (state.wlFilter === "watched") {
-        return item.watched;
-      }
-      return true;
-    });
-
-    dom.wlTbody.replaceChildren();
-    dom.wlEmptyHint.classList.toggle("hidden", rows.length > 0);
-
-    for (const item of rows) {
-      const tr = document.createElement("tr");
-      if (item.watched) {
-        tr.classList.add("is-watched");
-      }
-
-      const tdTitle = document.createElement("td");
-      tdTitle.className = "wl-title-cell";
-      const titleSpan = document.createElement("span");
-      titleSpan.className = "wl-title-text";
-      titleSpan.textContent = item.title;
-      tdTitle.appendChild(titleSpan);
-
-      const tdYear = document.createElement("td");
-      tdYear.className = "wl-year-cell tabular-nums";
-      tdYear.textContent = item.year || "\u2014";
-
-      const tdStatus = document.createElement("td");
-      tdStatus.className = "wl-status-cell";
-      const statusBtn = document.createElement("button");
-      statusBtn.type = "button";
-      statusBtn.className = "wl-status-btn";
-      statusBtn.dataset.status = item.watched ? "watched" : "pending";
-      statusBtn.textContent = item.watched ? "Watched" : "Pending";
-      statusBtn.setAttribute("aria-pressed", item.watched ? "true" : "false");
-      statusBtn.addEventListener("click", () => {
-        item.watched = !item.watched;
-        touchEntry(entry);
-        renderWatchlist(entry);
-      });
-      tdStatus.appendChild(statusBtn);
-
-      const tdRemove = document.createElement("td");
-      tdRemove.className = "wl-remove-cell";
-      const rmBtn = document.createElement("button");
-      rmBtn.type = "button";
-      rmBtn.className = "icon-btn";
-      rmBtn.textContent = "Remove";
-      rmBtn.setAttribute("aria-label", "Remove " + item.title);
-      rmBtn.addEventListener("click", () => {
-        entry.items = entry.items.filter((r) => r.id !== item.id);
-        touchEntry(entry);
-        renderWatchlist(entry);
-      });
-      tdRemove.appendChild(rmBtn);
-
-      tr.appendChild(tdTitle);
-      tr.appendChild(tdYear);
-      tr.appendChild(tdStatus);
-      tr.appendChild(tdRemove);
-      dom.wlTbody.appendChild(tr);
-    }
-  }
-
-  // --- 2. Checklist ---
-  function renderChecklist(entry) {
-    const total = entry.items.length;
-    const doneCount = entry.items.filter((i) => i.done).length;
-    const remaining = total - doneCount;
-    dom.clStats.textContent = remaining + " remaining \u00b7 " + doneCount + " done";
-    dom.btnClClearDone.disabled = doneCount === 0;
-
-    dom.clList.replaceChildren();
-    dom.clEmptyHint.classList.toggle("hidden", total > 0);
-
-    for (const item of entry.items) {
-      const li = document.createElement("li");
-      li.className = "cl-row";
-      if (item.done) {
-        li.classList.add("is-done");
-      }
-
-      // Label wraps checkbox and visible text to satisfy WCAG 2.2 SC 2.5.3 Label in Name
-      const label = document.createElement("label");
-      label.className = "cl-label";
-
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = item.done;
-      checkbox.addEventListener("change", () => {
-        item.done = checkbox.checked;
-        touchEntry(entry);
-        renderChecklist(entry);
-      });
-
-      const span = document.createElement("span");
-      span.className = "cl-text";
-      span.textContent = item.text;
-
-      label.appendChild(checkbox);
-      label.appendChild(span);
-
-      const rmBtn = document.createElement("button");
-      rmBtn.type = "button";
-      rmBtn.className = "icon-btn";
-      rmBtn.textContent = "Remove";
-      rmBtn.setAttribute("aria-label", "Remove " + item.text);
-      rmBtn.addEventListener("click", () => {
-        entry.items = entry.items.filter((i) => i.id !== item.id);
-        touchEntry(entry);
-        renderChecklist(entry);
-      });
-
-      li.appendChild(label);
-      li.appendChild(rmBtn);
-      dom.clList.appendChild(li);
-    }
-  }
-
-  // --- 3. Note ---
-  function renderNote(entry) {
-    dom.noteBody.value = entry.body;
-    updateNoteStats(entry.body);
-  }
-
-  function updateNoteStats(text) {
-    const trimmed = String(text || "").trim();
-    const words = trimmed ? trimmed.split(/\s+/).length : 0;
-    const chars = String(text || "").length;
-    dom.noteStats.textContent = words + " words \u00b7 " + chars + " chars";
-  }
-
-  // --- 4. Letter ---
-  function renderLetter(entry) {
-    dom.letterDate.value = entry.date;
-    dom.letterRecipient.value = entry.recipient;
-    dom.letterSubject.value = entry.subject;
-    dom.letterBody.value = entry.body;
-    dom.letterSignoff.value = entry.signoff;
-  }
-
-  // === Ink-Safe Print Sheet Rendering ===
-  function buildPrintDomForEntry(entry) {
-    const frag = document.createDocumentFragment();
-    const titleText = entry.title.trim() || "Untitled " + Core.TYPE_LABELS[entry.type];
-
-    if (entry.type === "letter") {
-      if (entry.date) {
-        const p = document.createElement("p");
-        p.className = "print-meta";
-        p.textContent = entry.date;
-        frag.appendChild(p);
-      }
-      if (entry.recipient) {
-        const p = document.createElement("p");
-        p.className = "print-meta";
-        p.textContent = entry.recipient;
-        frag.appendChild(p);
-      }
-      if (entry.subject || entry.title.trim()) {
-        const p = document.createElement("p");
-        p.className = "print-subject";
-        p.textContent = entry.subject ? "Subject: " + entry.subject : titleText;
-        frag.appendChild(p);
-      }
-      const body = document.createElement("div");
-      body.className = "print-body";
-      body.textContent = entry.body;
-      frag.appendChild(body);
-      if (entry.signoff) {
-        const sign = document.createElement("div");
-        sign.className = "print-signoff";
-        sign.textContent = entry.signoff;
-        frag.appendChild(sign);
-      }
-      return frag;
-    }
-
-    const h1 = document.createElement("h1");
-    h1.textContent = titleText;
-    frag.appendChild(h1);
-
-    if (entry.type === "note") {
-      const body = document.createElement("div");
-      body.className = "print-body";
-      body.textContent = entry.body;
-      frag.appendChild(body);
-    } else if (entry.type === "checklist") {
-      const ul = document.createElement("ul");
-      for (const item of entry.items) {
-        const li = document.createElement("li");
-        li.textContent = (item.done ? "[x] " : "[ ] ") + item.text;
-        ul.appendChild(li);
-      }
-      frag.appendChild(ul);
-    } else if (entry.type === "watchlist") {
-      const table = document.createElement("table");
-      const thead = document.createElement("thead");
-      const headRow = document.createElement("tr");
-      ["Title", "Year", "Status"].forEach((col) => {
-        const th = document.createElement("th");
-        th.textContent = col;
-        headRow.appendChild(th);
-      });
-      thead.appendChild(headRow);
-      table.appendChild(thead);
-
-      const tbody = document.createElement("tbody");
-      for (const item of entry.items) {
-        const tr = document.createElement("tr");
-        const td1 = document.createElement("td");
-        td1.textContent = item.title;
-        const td2 = document.createElement("td");
-        td2.textContent = item.year || "\u2014";
-        const td3 = document.createElement("td");
-        td3.textContent = item.watched ? "Watched" : "Pending";
-        tr.appendChild(td1);
-        tr.appendChild(td2);
-        tr.appendChild(td3);
-        tbody.appendChild(tr);
-      }
-      table.appendChild(tbody);
-      frag.appendChild(table);
-    }
-
-    return frag;
-  }
-
-  async function printEntries(entries) {
-    clearPrintSheet();
-    entries.forEach((entry, idx) => {
-      const section = document.createElement("section");
-      section.appendChild(buildPrintDomForEntry(entry));
-      dom.printSheet.appendChild(section);
-      if (idx < entries.length - 1) {
-        dom.printSheet.appendChild(document.createElement("hr"));
-      }
-    });
-
-    try {
-      await Neutralino.window.print();
-    } catch {
-      try {
-        window.print();
-      } finally {
-        clearPrintSheet();
-      }
-    }
+    state.hiddenBinView = !state.hiddenBinView;
+    state.sidebarFilter = "all";
+    state.searchQuery = "";
+    state.wlFilter = "all";
+    dom.globalSearch.value = "";
+    dom.wlBulkPanel.classList.add("hidden");
+    selectFirstVisibleEntry();
+    renderAllView();
   }
 
   // === Event Binding ===
   function bindEvents() {
     // Scrub rendered print DOM as soon as printing starts or preview closes
-    window.addEventListener("afterprint", clearPrintSheet);
+    window.addEventListener("afterprint", () => Views.clearPrintSheet(dom));
 
     // Gate events
     dom.gateForm.addEventListener("submit", handleGateSubmit);
     dom.btnGateRecoverBak.addEventListener("click", () => {
       if (state.bakEnvelope) {
-        openRestoreModal("bak", state.bakEnvelope);
+        Views.openRestoreModal(dom, state, "bak", state.bakEnvelope);
       }
     });
-    dom.btnGateImportCode.addEventListener("click", () => openRestoreModal("code"));
+    dom.btnGateImportCode.addEventListener("click", () => Views.openRestoreModal(dom, state, "code"));
     dom.btnGateImportEnc.addEventListener("click", () => {
       importEncFlow(dom.gateAlert, dom.btnGateImportEnc);
     });
@@ -1677,10 +1828,18 @@
       clearVaultData("gate");
     });
 
-    // Sidebar navigation & creation
+    // Sidebar section navigation (Vault / Hidden / Bin)
+    dom.btnOpenActive.addEventListener("click", () => switchViewMode("active"));
+    dom.btnOpenHidden.addEventListener("click", () => switchViewMode("hidden"));
+    dom.btnOpenBin.addEventListener("click", () => switchViewMode("bin"));
+    dom.btnToggleHiddenBin.addEventListener("click", toggleHiddenBinView);
+    dom.btnLockHidden.addEventListener("click", lockHiddenVault);
+    dom.btnEmptyBin.addEventListener("click", emptyCurrentBin);
+
+    // Sidebar search & type filters
     dom.globalSearch.addEventListener("input", () => {
       state.searchQuery = dom.globalSearch.value.trim();
-      renderEntryList();
+      Views.renderEntryList(dom, state, handleSelectEntry);
     });
 
     dom.typeFilters.addEventListener("click", (e) => {
@@ -1689,45 +1848,56 @@
         return;
       }
       state.sidebarFilter = btn.dataset.filter;
-      renderSidebarFilters();
-      renderEntryList();
+      Views.renderSidebarFilters(dom, state);
+      Views.renderEntryList(dom, state, handleSelectEntry);
     });
 
+    // Delegated clicks (password toggles, create entry, modal close)
     document.addEventListener("click", (e) => {
       const toggleBtn = e.target.closest("[data-toggle-password]");
       if (toggleBtn && !state.clearing && !state.locking && !state.closing) {
         const nextVisible = toggleBtn.getAttribute("aria-pressed") !== "true";
-        setPasswordVisibility(toggleBtn, nextVisible);
+        Views.setPasswordVisibility(toggleBtn, nextVisible);
         return;
       }
       const createBtn = e.target.closest("[data-create]");
-      if (createBtn && state.unlocked && !state.locking && !state.clearing && !state.closing) {
+      if (
+        createBtn &&
+        state.unlocked &&
+        !Views.isCurrentViewBin(state) &&
+        !state.locking &&
+        !state.clearing &&
+        !state.closing
+      ) {
         createEntry(createBtn.dataset.create);
         return;
       }
       const closeBtn = e.target.closest("[data-close-modal]");
       if (closeBtn) {
-        const dlg = byId(closeBtn.dataset.closeModal);
+        const dlg = document.getElementById(closeBtn.dataset.closeModal);
         if (dlg && dlg.open) {
           dlg.close();
         }
       }
     });
 
-    // Footer actions
-    dom.btnOpenFormatting.addEventListener("click", () => dom.modalFormatting.showModal());
-    dom.btnOpenBackup.addEventListener("click", () => dom.modalBackup.showModal());
-    dom.btnOpenSecurity.addEventListener("click", () => {
-      scrubSecurityModalInputs();
-      updateSessionStatusText();
-      dom.modalSecurity.showModal();
-    });
+    // Locked 2-button sidebar footer
+    dom.btnOpenSettings.addEventListener("click", () => Views.openSettingsModal(dom, state, "formatting"));
     dom.btnLockVault.addEventListener("click", lockVault);
 
-    // Editor header
+    // Empty state direct .aedit share import
+    dom.btnEmptyImportShare.addEventListener("click", () => {
+      importShareFlow(dom.btnEmptyImportShare);
+    });
+
+    // Bin read-only banner actions
+    dom.btnRestoreEntry.addEventListener("click", restoreActiveEntry);
+    dom.btnDeletePermanent.addEventListener("click", deleteActiveEntryPermanently);
+
+    // Editor header actions
     dom.entryTitleInput.addEventListener("input", () => {
-      const entry = getActiveEntry();
-      if (!entry) {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt) {
         return;
       }
       entry.title = dom.entryTitleInput.value;
@@ -1735,39 +1905,49 @@
     });
 
     dom.btnTogglePin.addEventListener("click", () => {
-      const entry = getActiveEntry();
-      if (!entry) {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt) {
         return;
       }
       entry.pinned = !entry.pinned;
       touchEntry(entry);
-      renderWorkspace();
+      Views.renderWorkspace(dom, state, touchEntry);
+    });
+
+    dom.btnMoveHidden.addEventListener("click", moveActiveEntryBetweenVaults);
+
+    dom.btnShareEntry.addEventListener("click", () => {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt) {
+        return;
+      }
+      Views.openShareModal(dom, state, "quick", entry);
     });
 
     dom.btnPrintEntry.addEventListener("click", () => {
-      const entry = getActiveEntry();
-      if (entry) {
-        printEntries([entry]);
+      const entry = Views.getActiveEntry(state);
+      if (entry && !entry.deletedAt) {
+        Views.printEntries(dom, [entry]);
       }
     });
 
-    dom.btnDeleteEntry.addEventListener("click", deleteActiveEntry);
+    dom.btnMoveToBin.addEventListener("click", moveActiveEntryToBin);
 
     // Watchlist events
     dom.wlFilterBar.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-wl-filter]");
-      const entry = getActiveEntry();
+      const entry = Views.getActiveEntry(state);
       if (!btn || !entry || entry.type !== "watchlist") {
         return;
       }
       state.wlFilter = btn.dataset.wlFilter;
-      renderWatchlist(entry);
+      Views.renderWatchlist(dom, state, entry, Boolean(entry.deletedAt), touchEntry);
     });
 
     dom.wlAddForm.addEventListener("submit", (e) => {
       e.preventDefault();
-      const entry = getActiveEntry();
-      if (!entry || entry.type !== "watchlist") {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt || entry.type !== "watchlist") {
         return;
       }
       const title = dom.wlNewTitle.value.trim();
@@ -1785,11 +1965,15 @@
       dom.wlNewYear.value = "";
       dom.wlNewStatus.value = "pending";
       touchEntry(entry);
-      renderWatchlist(entry);
+      Views.renderWatchlist(dom, state, entry, false, touchEntry);
       dom.wlNewTitle.focus();
     });
 
     dom.btnWlBulkToggle.addEventListener("click", () => {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt) {
+        return;
+      }
       dom.wlBulkPanel.classList.toggle("hidden");
       if (!dom.wlBulkPanel.classList.contains("hidden")) {
         dom.wlBulkInput.focus();
@@ -1802,8 +1986,8 @@
     });
 
     dom.btnWlBulkImport.addEventListener("click", () => {
-      const entry = getActiveEntry();
-      if (!entry || entry.type !== "watchlist") {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt || entry.type !== "watchlist") {
         return;
       }
       const rawLines = dom.wlBulkInput.value.split(/\r?\n/);
@@ -1825,16 +2009,16 @@
       dom.wlBulkPanel.classList.add("hidden");
       if (added > 0) {
         touchEntry(entry);
-        renderWatchlist(entry);
-        showToast("Imported " + added + " " + (added === 1 ? "title" : "titles") + ".");
+        Views.renderWatchlist(dom, state, entry, false, touchEntry);
+        Views.showToast(dom, "Imported " + added + " " + (added === 1 ? "title" : "titles") + ".");
       }
     });
 
     // Checklist events
     dom.clAddForm.addEventListener("submit", (e) => {
       e.preventDefault();
-      const entry = getActiveEntry();
-      if (!entry || entry.type !== "checklist") {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt || entry.type !== "checklist") {
         return;
       }
       const text = dom.clNewText.value.trim();
@@ -1844,40 +2028,40 @@
       entry.items.push({ id: Core.newId(), text, done: false });
       dom.clNewText.value = "";
       touchEntry(entry);
-      renderChecklist(entry);
+      Views.renderChecklist(dom, entry, false, touchEntry);
       dom.clNewText.focus();
     });
 
     dom.btnClClearDone.addEventListener("click", () => {
-      const entry = getActiveEntry();
-      if (!entry || entry.type !== "checklist") {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt || entry.type !== "checklist") {
         return;
       }
       const before = entry.items.length;
       entry.items = entry.items.filter((i) => !i.done);
       if (entry.items.length !== before) {
         touchEntry(entry);
-        renderChecklist(entry);
-        showToast("Cleared completed items.");
+        Views.renderChecklist(dom, entry, false, touchEntry);
+        Views.showToast(dom, "Cleared completed items.");
       }
     });
 
     // Note events
     dom.noteBody.addEventListener("input", () => {
-      const entry = getActiveEntry();
-      if (!entry || entry.type !== "note") {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt || entry.type !== "note") {
         return;
       }
       entry.body = dom.noteBody.value;
-      updateNoteStats(entry.body);
+      Views.updateNoteStats(dom, entry.body);
       touchEntry(entry);
     });
 
     // Letter events
     const bindLetterField = (el, prop) => {
       el.addEventListener("input", () => {
-        const entry = getActiveEntry();
-        if (!entry || entry.type !== "letter") {
+        const entry = Views.getActiveEntry(state);
+        if (!entry || entry.deletedAt || entry.type !== "letter") {
           return;
         }
         entry[prop] = el.value;
@@ -1890,7 +2074,40 @@
     bindLetterField(dom.letterBody, "body");
     bindLetterField(dom.letterSignoff, "signoff");
 
-    // Formatting modal
+    // Unified Settings W3C WAI-ARIA APG Horizontal Tabs
+    dom.settingsTablist.addEventListener("click", (e) => {
+      const tabBtn = e.target.closest("[data-settings-tab-target]");
+      if (!tabBtn) {
+        return;
+      }
+      Views.setSettingsTab(dom, state, tabBtn.dataset.settingsTabTarget);
+    });
+
+    dom.settingsTablist.addEventListener("keydown", (e) => {
+      const tabs = Views.SETTINGS_TABS;
+      const currentIdx = tabs.indexOf(state.settingsTab);
+      if (currentIdx === -1) {
+        return;
+      }
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") {
+        nextIdx = (currentIdx + 1) % tabs.length;
+      } else if (e.key === "ArrowLeft") {
+        nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+      } else if (e.key === "Home") {
+        nextIdx = 0;
+      } else if (e.key === "End") {
+        nextIdx = tabs.length - 1;
+      }
+      if (nextIdx !== -1) {
+        e.preventDefault();
+        Views.setSettingsTab(dom, state, tabs[nextIdx], { focusTab: true });
+      }
+    });
+
+    dom.modalSettings.addEventListener("close", () => Views.scrubSecurityModalInputs(dom));
+
+    // Settings Tab 1: Formatting
     const onFormattingChange = () => {
       state.vault.formatting = {
         palette: dom.fmtPalette.value,
@@ -1900,9 +2117,9 @@
         width: dom.fmtWidth.value,
         align: dom.fmtAlign.value
       };
-      applyFormatting(state.vault.formatting);
+      Views.applyFormatting(dom, state.vault.formatting);
       if (state.unlocked) {
-        scheduleSave();
+        scheduleSave(false);
       }
     };
     [dom.fmtPalette, dom.fmtFont, dom.fmtSize, dom.fmtLeading, dom.fmtWidth, dom.fmtAlign]
@@ -1910,14 +2127,37 @@
 
     dom.btnFmtReset.addEventListener("click", () => {
       state.vault.formatting = { ...Core.DEFAULT_FORMATTING };
-      applyFormatting(state.vault.formatting);
+      Views.applyFormatting(dom, state.vault.formatting);
       if (state.unlocked) {
-        scheduleSave();
+        scheduleSave(false);
       }
-      showToast("Formatting reset to defaults.");
+      Views.showToast(dom, "Formatting reset to defaults.");
     });
 
-    // Backup & Export modal
+    // Settings Tab 2: Backup & Share
+    dom.btnShareCurrentAedit.addEventListener("click", () => {
+      const entry = Views.getActiveEntry(state);
+      if (!entry || entry.deletedAt) {
+        Views.showToast(dom, "Select an active entry to export as .aedit.");
+        return;
+      }
+      Views.openShareModal(dom, state, "export-fixed", [entry]);
+    });
+
+    dom.btnShareSelectAedit.addEventListener("click", () => {
+      const activePool = Core.sortEntries(Core.filterActiveEntries(Views.getCurrentPool(state)));
+      if (activePool.length === 0) {
+        Views.showToast(dom, "No active entries available to export.");
+        return;
+      }
+      Views.openShareModal(dom, state, "export-select", activePool);
+    });
+
+    dom.btnImportAedit.addEventListener("click", () => {
+      dom.modalSettings.close();
+      importShareFlow(dom.btnImportAedit);
+    });
+
     dom.btnCopyRecoveryCode.addEventListener("click", async () => {
       dom.btnCopyRecoveryCode.disabled = true;
       try {
@@ -1933,17 +2173,17 @@
         } catch {
           await navigator.clipboard.writeText(code);
         }
-        showToast("Encrypted Recovery Code copied to clipboard.");
+        Views.showToast(dom, "Encrypted Recovery Code copied to clipboard.");
       } catch (err) {
-        showToast("Failed to copy Recovery Code: " + Core.formatRuntimeError(err));
+        Views.showToast(dom, "Failed to copy Recovery Code: " + Core.formatRuntimeError(err));
       } finally {
         dom.btnCopyRecoveryCode.disabled = false;
       }
     });
 
     dom.btnOpenRestoreCode.addEventListener("click", () => {
-      dom.modalBackup.close();
-      openRestoreModal("code");
+      dom.modalSettings.close();
+      Views.openRestoreModal(dom, state, "code");
     });
 
     dom.btnExportEnc.addEventListener("click", async () => {
@@ -1964,87 +2204,60 @@
           JSON.stringify(env, null, 2)
         );
         if (res.ok && res.message) {
-          showToast(res.message);
+          Views.showToast(dom, res.message);
         }
       } catch (err) {
-        showToast("Failed to export .enc backup: " + Core.formatRuntimeError(err));
+        Views.showToast(dom, "Failed to export .enc backup: " + Core.formatRuntimeError(err));
       } finally {
         dom.btnExportEnc.disabled = false;
       }
     });
 
     dom.btnImportEnc.addEventListener("click", () => {
-      dom.modalBackup.close();
+      dom.modalSettings.close();
       importEncFlow(null, dom.btnImportEnc);
     });
 
-    dom.btnExportHtml.addEventListener("click", async () => {
-      dom.btnExportHtml.disabled = true;
-      try {
-        const res = await Core.saveExportFile(
-          "Export Offline HTML",
-          "aeditimus-" + Core.dateStamp() + ".html",
-          ["html"],
-          "text/html;charset=utf-8",
-          Core.buildStaticOfflineHtml(state.vault.entries)
-        );
-        if (res.ok && res.message) {
-          showToast(res.message);
-        }
-      } finally {
-        dom.btnExportHtml.disabled = false;
+    dom.btnExportHtml.addEventListener("click", () => {
+      const entries = resolveSettingsReadOnlyEntries();
+      if (entries) {
+        runReadOnlyExport("html", entries, dom.btnExportHtml);
       }
     });
 
     dom.btnExportPdf.addEventListener("click", () => {
-      dom.modalBackup.close();
-      const entries = Core.sortEntries(state.vault.entries);
-      if (entries.length === 0) {
-        showToast("Vault is empty.");
-        return;
-      }
-      printEntries(entries);
-    });
-
-    dom.btnExportMd.addEventListener("click", async () => {
-      dom.btnExportMd.disabled = true;
-      try {
-        const res = await Core.saveExportFile(
-          "Export Markdown",
-          "aeditimus-" + Core.dateStamp() + ".md",
-          ["md"],
-          "text/markdown;charset=utf-8",
-          Core.buildMarkdownExport(state.vault.entries)
-        );
-        if (res.ok && res.message) {
-          showToast(res.message);
-        }
-      } finally {
-        dom.btnExportMd.disabled = false;
+      const entries = resolveSettingsReadOnlyEntries();
+      if (entries) {
+        runReadOnlyExport("pdf", entries, dom.btnExportPdf);
       }
     });
 
-    dom.btnExportTxt.addEventListener("click", async () => {
-      dom.btnExportTxt.disabled = true;
-      try {
-        const res = await Core.saveExportFile(
-          "Export Plain Text",
-          "aeditimus-" + Core.dateStamp() + ".txt",
-          ["txt"],
-          "text/plain;charset=utf-8",
-          Core.buildPlainTextExport(state.vault.entries)
-        );
-        if (res.ok && res.message) {
-          showToast(res.message);
-        }
-      } finally {
-        dom.btnExportTxt.disabled = false;
+    dom.btnExportMd.addEventListener("click", () => {
+      const entries = resolveSettingsReadOnlyEntries();
+      if (entries) {
+        runReadOnlyExport("md", entries, dom.btnExportMd);
       }
     });
 
-    // Security, Restore & Confirm modals (scrub sensitive inputs on close)
+    dom.btnExportTxt.addEventListener("click", () => {
+      const entries = resolveSettingsReadOnlyEntries();
+      if (entries) {
+        runReadOnlyExport("txt", entries, dom.btnExportTxt);
+      }
+    });
+
+    // Settings Tab 3: Security
     dom.secForm.addEventListener("submit", handleRotatePassphrase);
-    dom.modalSecurity.addEventListener("close", scrubSecurityModalInputs);
+    dom.btnSecHiddenEnable.addEventListener("click", () => Views.openHiddenAuthModal(dom, state, "setup"));
+    dom.btnSecHiddenToggleLock.addEventListener("click", () => {
+      if (state.hiddenUnlocked) {
+        lockHiddenVault();
+      } else {
+        Views.openHiddenAuthModal(dom, state, "unlock");
+      }
+    });
+    dom.btnSecHiddenRotate.addEventListener("click", () => Views.openHiddenAuthModal(dom, state, "rotate"));
+
     dom.btnClearSessionCred.addEventListener("click", async () => {
       if (state.clearing || state.locking || state.closing) {
         return;
@@ -2053,30 +2266,72 @@
       try {
         const res = await clearSessionCredential();
         if (res.ok) {
-          showToast("Windows session credential cleared.");
+          Views.showToast(dom, "Session credential cleared.");
         } else {
-          showToast("Failed to clear Windows session credential: " + res.error);
+          Views.showToast(dom, "Failed to clear session credential: " + res.error);
         }
       } finally {
-        dom.btnClearSessionCred.disabled = false;
+        dom.btnClearSessionCred.disabled = !Core.getSessionBackendInfo().supported;
       }
     });
+
     dom.btnClearData.addEventListener("click", () => {
       clearVaultData("security");
     });
 
-    dom.restoreForm.addEventListener("submit", handleRestoreSubmit);
-    dom.modalRestore.addEventListener("close", scrubRestoreModalInputs);
+    // Hidden Vault Auth Modal
+    dom.hiddenLockMode.addEventListener("change", () => Views.syncHiddenAuthModalFields(dom, state));
+    dom.hiddenAuthForm.addEventListener("submit", handleHiddenAuthSubmit);
+    dom.modalHiddenAuth.addEventListener("close", () => Views.scrubHiddenAuthModalInputs(dom, state));
 
-    dom.btnConfirmCancel.addEventListener("click", () => resolveConfirm(false));
-    dom.btnConfirmOk.addEventListener("click", () => resolveConfirm(true));
+    // Share / .aedit Modal
+    dom.btnQuickShareAedit.addEventListener("click", () => {
+      const entry = state.shareContext && state.shareContext.payload;
+      if (!entry || entry.deletedAt) {
+        return;
+      }
+      Views.openShareModal(dom, state, "export-fixed", [entry]);
+    });
+    dom.btnQuickExportHtml.addEventListener("click", () => {
+      runQuickReadOnlyExport("html", dom.btnQuickExportHtml);
+    });
+    dom.btnQuickExportPdf.addEventListener("click", () => {
+      runQuickReadOnlyExport("pdf", dom.btnQuickExportPdf);
+    });
+    dom.btnQuickExportMd.addEventListener("click", () => {
+      runQuickReadOnlyExport("md", dom.btnQuickExportMd);
+    });
+    dom.btnQuickExportTxt.addEventListener("click", () => {
+      runQuickReadOnlyExport("txt", dom.btnQuickExportTxt);
+    });
+    dom.btnShareSelectAll.addEventListener("click", () => {
+      dom.shareSelectList.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = true;
+      });
+      Views.updateSharePickerCount(dom);
+    });
+    dom.btnShareSelectNone.addEventListener("click", () => {
+      dom.shareSelectList.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = false;
+      });
+      Views.updateSharePickerCount(dom);
+    });
+    dom.shareCryptoForm.addEventListener("submit", handleShareCryptoSubmit);
+    dom.modalShareCrypto.addEventListener("close", () => Views.scrubShareModalInputs(dom, state));
+
+    // Restore & Confirm Modals
+    dom.restoreForm.addEventListener("submit", handleRestoreSubmit);
+    dom.modalRestore.addEventListener("close", () => Views.scrubRestoreModalInputs(dom, state));
+
+    dom.btnConfirmCancel.addEventListener("click", () => Views.resolveConfirm(dom, state, false));
+    dom.btnConfirmOk.addEventListener("click", () => Views.resolveConfirm(dom, state, true));
     dom.modalConfirm.addEventListener("cancel", (e) => {
       e.preventDefault();
-      resolveConfirm(false);
+      Views.resolveConfirm(dom, state, false);
     });
     dom.modalConfirm.addEventListener("close", () => {
       if (state.confirmResolver) {
-        resolveConfirm(false);
+        Views.resolveConfirm(dom, state, false);
       }
     });
   }
@@ -2087,7 +2342,7 @@
       return;
     }
     state.closing = true;
-    clearPrintSheet();
+    Views.clearPrintSheet(dom);
     try {
       await Promise.race([
         flushPendingSave(),
@@ -2096,6 +2351,7 @@
     } catch {
       // Never block shutdown on flush failure
     } finally {
+      scrubVaultMemoryAndDom();
       try {
         await Neutralino.app.exit();
       } catch {
