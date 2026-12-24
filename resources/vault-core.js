@@ -1142,8 +1142,8 @@
 
   // === Multi-OS Session Credential Backends (Windows Reflection.Emit + Linux secret-tool) ===
   // Compact in-memory Reflection.Emit P/Invoke via TypeBuilder.DefineMethod + DllImportAttribute (SetLastError = true)
-  // stays well below cmd.exe's 8,191-char ceiling while eliminating Add-Type / csc.exe latency and %TEMP% writes;
-  // uses ECMA-262 \x24 escapes for all PowerShell variables
+  // reads Marshal.GetLastWin32Error() immediately after each P/Invoke call and stays safely below cmd.exe's 8,191-char
+  // ceiling while eliminating Add-Type / csc.exe latency and %TEMP% writes; uses ECMA-262 \x24 escapes for variables
   const PS_CRED_SCRIPT = [
     "using namespace System.Reflection",
     "using namespace System.Reflection.Emit",
@@ -1168,18 +1168,17 @@
     "\x24w=\x24tb.CreateType()",
     "}catch{\x24e.Write('Emit err');exit 5}",
     "\x24t=[string]\x24r.t;\x24u0=[uint32]0;\x24u1=[uint32]1;\x24g=[Text.Encoding]::UTF8",
-    "function er(\x24x,\x24k){\x24v=\x24m::GetLastWin32Error();if(\x24v -ne \x24k){\x24e.Write(\"\x24x \x24v\");exit 2}}",
     "switch(\x24r.a){",
     "'write'{\x24d=\x24g.GetBytes([string]\x24r.s);\x24a=[byte[]]::new(80);\x24c=\x24z;\x24f=\x24z;\x24n=\x24z;\x24l=\x24z",
     "try{\x24c=\x24m::AllocHGlobal(80);\x24m::Copy(\x24a,0,\x24c,80);\x24f=\x24m::AllocHGlobal([Math]::Max(1,\x24d.Length));if(\x24d.Length){\x24m::Copy(\x24d,0,\x24f,\x24d.Length)};\x24n=\x24m::StringToCoTaskMemUni(\x24t);\x24l=\x24m::StringToCoTaskMemUni('Aeditimus')",
     "\x24m::WriteInt32(\x24c,4,1);\x24m::WriteIntPtr(\x24c,8,\x24n);\x24m::WriteInt32(\x24c,32,\x24d.Length);\x24m::WriteIntPtr(\x24c,40,\x24f);\x24m::WriteInt32(\x24c,48,1);\x24m::WriteIntPtr(\x24c,72,\x24l)",
-    "if(\x24w::CW(\x24c,\x24u0)){\x24o.Write('OK')}else{er CW -1}",
+    "\x24k=\x24w::CW(\x24c,\x24u0);\x24v=\x24m::GetLastWin32Error();if(\x24k){\x24o.Write('OK')}else{\x24e.Write(\"CW \x24v\");exit 2}",
     "}finally{[Array]::Clear(\x24d,0,\x24d.Length);if(\x24f -ne \x24z){if(\x24d.Length){\x24m::Copy(\x24d,0,\x24f,\x24d.Length)};\x24m::FreeHGlobal(\x24f)};if(\x24c -ne \x24z){\x24m::Copy(\x24a,0,\x24c,80);\x24m::FreeHGlobal(\x24c)};if(\x24n -ne \x24z){\x24m::FreeCoTaskMem(\x24n)};if(\x24l -ne \x24z){\x24m::FreeCoTaskMem(\x24l)}}}",
     "'read'{\x24q=\x24z;\x24p=\x24z;\x24d=\x24null",
     "try{\x24q=\x24m::AllocHGlobal(8);\x24m::WriteIntPtr(\x24q,\x24z)",
-    "if(\x24w::CR(\x24t,\x24u1,\x24u0,\x24q)){\x24p=\x24m::ReadIntPtr(\x24q);if(\x24p -ne \x24z){\x24k=\x24m::ReadInt32(\x24p,32);\x24f=\x24m::ReadIntPtr(\x24p,40);if(\x24f -ne \x24z -and \x24k -gt 0){\x24d=[byte[]]::new(\x24k);\x24m::Copy(\x24f,\x24d,0,\x24k);\x24o.Write(\x24g.GetString(\x24d))}}}else{er CR 1168}",
+    "\x24k=\x24w::CR(\x24t,\x24u1,\x24u0,\x24q);\x24v=\x24m::GetLastWin32Error();if(\x24k){\x24p=\x24m::ReadIntPtr(\x24q);if(\x24p -ne \x24z){\x24s=\x24m::ReadInt32(\x24p,32);\x24f=\x24m::ReadIntPtr(\x24p,40);if(\x24f -ne \x24z -and \x24s -gt 0){\x24d=[byte[]]::new(\x24s);\x24m::Copy(\x24f,\x24d,0,\x24s);\x24o.Write(\x24g.GetString(\x24d))}}}elseif(\x24v -ne 1168){\x24e.Write(\"CR \x24v\");exit 2}",
     "}finally{if(\x24d){[Array]::Clear(\x24d,0,\x24d.Length)};if(\x24p -ne \x24z){\x24w::CF(\x24p)};if(\x24q -ne \x24z){\x24m::FreeHGlobal(\x24q)}}}",
-    "'delete'{if(\x24w::CD(\x24t,\x24u1,\x24u0)){\x24o.Write('OK')}else{er CD 1168;\x24o.Write('OK')}}",
+    "'delete'{\x24k=\x24w::CD(\x24t,\x24u1,\x24u0);\x24v=\x24m::GetLastWin32Error();if(\x24k -or \x24v -eq 1168){\x24o.Write('OK')}else{\x24e.Write(\"CD \x24v\");exit 2}}",
     "default{\x24e.Write('Bad action');exit 4}}"
   ].join("\n");
 
